@@ -8,7 +8,6 @@ const RESPONSE_RANGE = [-1.5, 3.5];
 const AXIS_LABELS = ['Roll', 'Pitch', 'Yaw'];
 let sessions = [], sessionIndex = 0, axisIndex = 0;
 let activeWorker;
-let installPrompt;
 let currentView = 'response-view';
 let responseStyle = 'throttle';
 let noiseBounds = [[1, 10.1], [1, 100], [1, 100], [0, 4]];
@@ -53,19 +52,6 @@ document.querySelector('#auto-limits').addEventListener('click', () => {
 });
 document.querySelector('#export-report').addEventListener('click', exportCurrentReport);
 window.addEventListener('resize', () => { if (!results.classList.contains('hidden')) renderCharts(); });
-window.addEventListener('beforeinstallprompt', event => {
-  event.preventDefault();
-  installPrompt = event;
-  document.querySelector('#install-app').classList.remove('hidden');
-});
-document.querySelector('#install-app').addEventListener('click', async () => {
-  if (!installPrompt) return;
-  installPrompt.prompt();
-  await installPrompt.userChoice;
-  installPrompt = undefined;
-  document.querySelector('#install-app').classList.add('hidden');
-});
-window.addEventListener('appinstalled', () => document.querySelector('#install-app').classList.add('hidden'));
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js', { scope: '/' }).catch(() => {}));
 }
