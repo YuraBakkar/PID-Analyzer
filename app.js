@@ -241,11 +241,14 @@ function drawResponseDensity(canvas, trace) {
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
   const m = { l: 48, r: 13, t: 10, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const averages = [...trace.lowResponse.average, ...(trace.highResponse?.average || [])].filter(Number.isFinite);
+  const yMin = Math.min(0, Math.floor(Math.min(...averages, 0) * 2) / 2);
+  const yMax = Math.max(2, Math.ceil(Math.max(...averages, 2) * 2) / 2);
   ctx.fillStyle = '#151c18'; ctx.fillRect(m.l, m.t, pw, ph);
   // Blend the low and high input density layers before writing the raster to canvas.
   const image = ctx.createImageData(W, H);
   for (let py = Math.floor(m.t * dpr); py < Math.ceil((m.t + ph) * dpr); py++) {
-    const y = py / dpr, value = 2 - (y - m.t) / ph * 2;
+    const y = py / dpr, value = yMax - (y - m.t) / ph * (yMax - yMin);
     if (value < RESPONSE_RANGE[0] || value > RESPONSE_RANGE[1]) continue;
     const row = Math.max(0, Math.min(trace.lowResponse.densityRows - 1, Math.floor((value - RESPONSE_RANGE[0]) / (RESPONSE_RANGE[1] - RESPONSE_RANGE[0]) * trace.lowResponse.densityRows)));
     for (let px = Math.floor(m.l * dpr); px < Math.ceil((m.l + pw) * dpr); px++) {
@@ -264,9 +267,9 @@ function drawResponseDensity(canvas, trace) {
   }
   ctx.putImageData(image, 0, 0);
   ctx.font = '10px DM Mono, monospace';
-  const X = value => m.l + value / 0.5 * pw, Y = value => m.t + (2 - value) / 2 * ph;
+  const X = value => m.l + value / 0.5 * pw, Y = value => m.t + (yMax - value) / (yMax - yMin || 1) * ph;
   for (let i = 0; i <= 4; i++) {
-    const y = m.t + ph * i / 4, val = 2 - i * 0.5;
+    const y = m.t + ph * i / 4, val = yMax - (yMax - yMin) * i / 4;
     ctx.strokeStyle = '#29342d'; ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(w - m.r, y); ctx.stroke();
     ctx.fillStyle = '#7c8980'; ctx.textAlign = 'right'; ctx.fillText(val.toFixed(1), m.l - 8, y + 3);
     const x = m.l + pw * i / 4;
