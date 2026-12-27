@@ -478,6 +478,7 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
   postMessage({ type: 'progress', text: `${progressLabel}: response і noise спектри готові` });
   return {
     name: axisName, p: pGain, samples, traceLimit,
+    hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
     responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
     lowResponse, highResponse, throttleResponse,
     noiseGyro, noiseDebug, noiseD, filterTransmission, meanGyroSpectrum,

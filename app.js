@@ -167,7 +167,105 @@ function drawChart(canvas, series, opts = {}) {
   }
 }
 function renderCharts() {
+  renderInsights();
   if (currentView === 'noise-view') renderNoise(); else renderResponse();
+}
+
+function median(values) {
+  if (!values.length) return NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function responseMetrics(response, time) {
+  if (!response) return null;
+  const tail = [], transient = [];
+  for (let i = 0; i < response.average.length; i++) {
+    const value = response.average[i], at = time[i];
+    if (!Number.isFinite(value) || !Number.isFinite(at)) continue;
+    if (at >= 0.3 && at <= 0.45) tail.push(value);
+    if (at >= 0.01 && at <= 0.2) transient.push(value);
+  }
+  if (!tail.length || !transient.length) return null;
+  const settled = median(tail), peak = Math.max(...transient);
+  return { settled, peak, overshoot: (peak - settled) / Math.max(Math.abs(settled), 0.25) };
+}
+
+function insightItem(kind, title, text) {
+  return `<div class="insight-item ${kind}"><strong>${escapeHtml(title)}</strong><p>${escapeHtml(text)}</p></div>`;
+}
+
+function renderInsights() {
+  const session = sessions[sessionIndex];
+  if (!session?.traces?.[axisIndex]) return;
+  const trace = session.traces[axisIndex];
+  const responseBox = document.querySelector('#response-insights');
+  const noiseBox = document.querySelector('#noise-insights');
+  if (!responseBox || !noiseBox) return;
+
+  const selectedWindows = trace.windows.low + trace.windows.high;
+  const low = responseMetrics(trace.lowResponse, trace.responseTime);
+  const high = responseMetrics(trace.highResponse, trace.responseTime);
+  const responseItems = [];
+  if (selectedWindows < 10 || !low) {
+    responseItems.push(insightItem('caution', 'Мало придатних вікон', `Є ${selectedWindows} придатних response-вікон. Цього недостатньо для висновку про P або D; потрібен лог із сильнішими рухами по цій осі.`));
+  } else {
+    responseItems.push(insightItem('info', 'Пізній відгук', `Low input: медіана на 300–450 ms — ${low.settled.toFixed(2)} при нормалізованому орієнтирі 1. Це опис виміряного відгуку, не готове значення PID.`));
+    if (low.overshoot >= 0.2) {
+      responseItems.push(insightItem('caution', 'Помітний перехідний пік', `Пік low input близько ${low.peak.toFixed(2)}, приблизно на ${(low.overshoot * 100).toFixed(0)}% вище пізнього відгуку. Перевір bounceback/коливання; не підвищуй P лише за цим числом. D може додати демпфування, якщо D-term шум і температура моторів це дозволяють.`));
+    } else if (low.overshoot <= 0.1) {
+      responseItems.push(insightItem('good', 'Великий overshoot не видно', 'У зваженій low-input кривій пік близький до пізнього рівня. Звір це з реальною поведінкою в польоті та графіком vs log time.'));
+    } else {
+      responseItems.push(insightItem('info', 'Перехідний пік помірний', `Low input peak: ${low.peak.toFixed(2)}. Перевір розкид окремих вікон у графіку vs log time, перш ніж змінювати PID.`));
+    }
+    if (low.settled < 0.8 || low.settled > 1.2) {
+      responseItems.push(insightItem('caution', 'Відгук відрізняється від орієнтира 1', 'Перевір Blackbox header, P gain і відповідність input/gyro. Weighted response не примусово нормалізується до 1, тому саме відхилення не визначає, який PID змінювати.'));
+    }
+    if (high) {
+      const difference = Math.abs(high.settled - low.settled);
+      responseItems.push(insightItem(difference > 0.2 ? 'caution' : 'info', 'Low / high input', `High input пізній відгук ${high.settled.toFixed(2)} проти low input ${low.settled.toFixed(2)}. ${difference > 0.2 ? 'Помітна різниця: перевір високий throttle, TPA та окремі вікна.' : 'Рівні близькі у цьому логу.'}`));
+    } else {
+      responseItems.push(insightItem('info', 'High input', 'Немає достатньо high-input вікон для окремого порівняння.'));
+    }
+  }
+  responseItems.push(insightItem('hint', 'Як застосовувати підказки', 'Змінюй один параметр за раз і порівнюй новий лог із цим. Step response не оцінює I-term або feedforward окремо.'));
+  responseBox.innerHTML = responseItems.join('');
+
+  const noiseItems = [];
+  const gyroPeak = strongestNoisePeak(trace.noiseGyro, trace.meanGyroSpectrum);
+  if (gyroPeak) noiseItems.push(insightItem('info', 'Gyro спектр', `Найсильніший bin вище 100 Hz — близько ${gyroPeak.frequency.toFixed(0)} Hz. Це частота для перевірки по throttle/RPM, не автоматична рекомендація ставити notch.`));
+  if (!trace.hasDTrace) {
+    noiseItems.push(insightItem('caution', 'D-term не записаний', 'Цей лог не містить axisD. Не оцінюй допустимий D лише за gyro spectrum; увімкни запис D-term у Blackbox для наступного логу.'));
+  } else if (!trace.noiseD.histSum) {
+    noiseItems.push(insightItem('caution', 'D-term без вимірюваного сигналу', 'Колонка axisD є, але спектр порожній. Перевір налаштування Blackbox і повтори запис перед зміною D або D-фільтра.'));
+  } else {
+    const dPeak = strongestNoisePeak(trace.noiseD, null);
+    noiseItems.push(insightItem('info', 'D-term спектр доступний', dPeak ? `Найсильніший D-term bin вище 100 Hz — близько ${dPeak.frequency.toFixed(0)} Hz. Перевір його рівень по throttle та температуру моторів після польоту.` : 'Порівняй D-term спектр по throttle з gyro та перевір температуру моторів.'));
+  }
+  if (!trace.hasDebugTrace || !trace.noiseDebug.histSum) {
+    noiseItems.push(insightItem('caution', 'Filter transmission недоступний', `У debug немає придатного сигналу (debug_mode: ${session.metadata.debug_mode || 'не записаний'}). Для цього порівняння потрібен Blackbox debug log у відповідному режимі.`));
+  } else {
+    noiseItems.push(insightItem('good', 'Debug сигнал доступний', 'Filter transmission можна читати разом із gyro spectrum. Переконайся, що debug mode у header відповідає сигналу, який хочеш порівняти.'));
+  }
+  noiseItems.push(insightItem('hint', 'Перед зміною фільтрів', 'Зістав шум із частотою моторів і throttle, подивись на D-term та перевір температуру моторів. Не прибирай фільтри лише тому, що спектр здається чистим у короткій ділянці.'));
+  noiseBox.innerHTML = noiseItems.join('');
+}
+
+function strongestNoisePeak(plot, spectrum) {
+  if (!plot?.histSum || !plot.frequencyEdges) return null;
+  const values = spectrum || Float64Array.from({ length: plot.rows }, (_, row) => {
+    let sum = 0;
+    for (let column = 0; column < plot.columns; column++) sum += plot.smooth[row * plot.columns + column];
+    return sum / Math.max(1, plot.columns);
+  });
+  let peak = null;
+  for (let i = 0; i < values.length; i++) {
+    const frequency = plot.frequencyEdges[i];
+    if (frequency < 100 || frequency > 1000 || !Number.isFinite(values[i])) continue;
+    if (!peak || values[i] > peak.value) peak = { frequency, value: values[i] };
+  }
+  return peak;
 }
 
 function renderResponse() {

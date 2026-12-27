@@ -44,6 +44,7 @@
       <nav class="tabs" aria-label="Осі"><button class="tab active" data-axis="0">Roll</button><button class="tab" data-axis="1">Pitch</button><button class="tab" data-axis="2">Yaw</button></nav>
       <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="response-view">PID response</button><button class="tab" data-view="noise-view">Noise &amp; filters</button></nav>
       <section id="response-view" class="report-view">
+        <article class="insight-card"><div class="chart-kicker">АНАЛІЗ PID</div><h3>Що видно у відгуку</h3><div id="response-insights" class="insight-list"></div></article>
         <div class="charts">
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">FLIGHT TRACE</span><h3>PID loop input і gyro</h3></div><span class="chart-unit">°/s</span></div><canvas id="trace-chart"></canvas><div class="legend"><span><i class="line green"></i>PID loop input</span><span><i class="line blue"></i>gyro</span></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
@@ -53,6 +54,7 @@
         <p class="footnote">Розрахунок відповідає legacy PID-Analyzer: 1 s Hann-вікна з 16-кратним перекриттям, Wiener deconvolution з cutoff 25 Hz, ваги якості, throttle гістограма та окремі low/high input маски.</p>
       </section>
       <section id="noise-view" class="report-view hidden">
+        <article class="insight-card"><div class="chart-kicker">АНАЛІЗ ШУМУ</div><h3>Підказки щодо фільтрів</h3><div id="noise-insights" class="insight-list"></div></article>
         <div class="noise-controls">
           <div><strong>Noise plot limits</strong><span>Границі кольорових шкал, як у старому CLI</span></div>
           <label>Gyro <input type="number" step="any" data-bound="0" value="1"> – <input type="number" step="any" data-bound="1" value="10.1"></label>
@@ -75,6 +77,6 @@
     </section>
     <footer><span>PID Analyzer · BBL обробляється на цьому пристрої</span><a href="https://github.com/betaflight/blackbox-tools">Decoder: blackbox-tools</a></footer>
   </main>
-  <script src="/app.js?v=6"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>
