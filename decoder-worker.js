@@ -364,8 +364,11 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
 function analyzeTrace(rows, index, header, axis, progressLabel) {
   const axisName = AXES[axis], rcIndex = index[`rcCommand[${axis}]`];
   const pIndex = index[`axisP[${axis}]`], dIndex = index[`axisD[${axis}]`], iIndex = index[`axisI[${axis}]`];
-  const gyroPrefix = ['gyroADC', 'gyroData', 'ugyroADC'].find(prefix => index[`${prefix}[0]`] !== undefined);
-  if (!gyroPrefix) throw new Error(`У логу бракує gyro для ${axisName}.`);
+  const gyroPrefix = ['gyroADC', 'gyroData', 'gyroADCf', 'ugyroADC', 'gyroUnfilt', 'gyroRaw'].find(prefix => index[`${prefix}[${axis}]`] !== undefined);
+  if (!gyroPrefix) {
+    const available = Object.keys(index).filter(name => /gyro/i.test(name));
+    throw new Error(`У логу бракує gyro для ${axisName}. Доступні gyro-поля: ${available.join(', ') || 'немає'}.`);
+  }
   const gyroIndex = index[`${gyroPrefix}[${axis}]`];
   const debugIndex = index[`debug[${axis}]`];
   const throttleIndex = index['rcCommand[3]'];
@@ -390,7 +393,7 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
   }
   const equalized = equalize(time, [input, gyro, throttle, dterm, debug, pidSum]);
   const t = equalized.time, [u, g, thr, d, dbg] = equalized.signals;
-  if (t.length < 4) throw new Error(`Недостатньо рядків для аналізу ${axisName}.`);
+  if (t.length < 4) throw new Error(`У сесії лише ${t.length} коректних рядків; потрібно щонайменше 4 для аналізу ${axisName}.`);
   const dt = t[1] - t[0], rate = 1 / dt;
   const frameLength = Math.floor(rate), responseLength = Math.floor(0.5 * rate);
   const noiseFrameLength = Math.floor(0.3 * rate);
@@ -546,15 +549,19 @@ async function analyzeFile(file) {
   catch (error) { if (!(error?.name === 'ExitStatus' && error.status === 0)) throw error; }
   const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name)).sort();
   if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому BBL.');
-  const sessions = [];
+  const sessions = [], failures = [];
   for (let i = 0; i < names.length; i++) {
     postMessage({ type: 'progress', text: `Рахую звіти для сесії ${i + 1} з ${names.length}…` });
     const headerIndex = Number(/\.(\d+)\.csv$/i.exec(names[i])?.[1] || 1) - 1;
     const csvText = new TextDecoder().decode(module.FS.readFile(`/${names[i]}`));
-    sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}));
+    try {
+      sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}));
+    } catch (error) {
+      failures.push(`${names[i]}: ${error?.message || 'Не вдалося проаналізувати сесію.'}`);
+    }
   }
   for (const name of module.FS.readdir('/')) if (name.startsWith('flight.')) module.FS.unlink(`/${name}`);
-  postMessage({ type: 'done', name: file.name, sessions });
+  postMessage({ type: 'done', name: file.name, sessions, failures });
 }
 
 onmessage = async event => {

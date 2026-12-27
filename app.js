@@ -82,6 +82,7 @@ async function analyze(files) {
           const fields = Object.keys(data).join(', ') || 'none';
           throw new Error(`Decoder завершив файл без списку сесій (отримані поля: ${fields}). Онови сторінку та спробуй ще раз.`);
         }
+        if (Array.isArray(data.failures)) failures.push(...data.failures.map(message => `${file.name}: ${message}`));
         analyzed.push(...data.sessions.map(session => ({ ...session, sourceName: file.name })));
       } catch (error) {
         failures.push(`${file.name}: ${error.message}`);
