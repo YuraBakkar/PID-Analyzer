@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111815">
+  <title>PID Analyzer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/"><span class="brand-mark">P</span><span>PID<span class="brand-light"> Analyzer</span></span></a>
+      <div class="local"><i></i> локальна обробка</div>
+    </header>
+
+    <section class="hero">
+      <div class="eyebrow"><span>BLACKBOX FLIGHT ANALYSIS</span><span class="version">WEB EDITION</span></div>
+      <h1>Побач, як налаштований<br><em>твій коптер.</em></h1>
+      <p>Завантаж BBL лог — отримай step response, графіки осей і поведінку throttle в одному місці.</p>
+    </section>
+
+    <section id="dropzone" class="dropzone" tabindex="0" aria-label="Завантажити BBL лог">
+      <input id="file" type="file" accept=".bbl,.BBL">
+      <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <h2>Перетягни сюди BBL файл</h2>
+      <p>або <button id="browse" class="text-button">обери на комп’ютері</button></p>
+      <div class="upload-meta"><span>.BBL</span><span>до 512 МБ</span><span>дані не залишають комп’ютер</span></div>
+    </section>
+
+    <div id="progress" class="progress hidden"><div class="spinner"></div><div><strong id="progress-title">Читаю лог…</strong><span id="progress-copy">Декодую польотні сесії та рахую відгук системи</span></div></div>
+    <div id="error" class="error hidden"></div>
+    <div id="decoder-warning" class="notice hidden">Не знайдено blackbox_decode. Додай decoder у папку <code>bin/</code> або задай шлях через <code>BLACKBOX_DECODE</code>.</div>
+
+    <section id="results" class="results hidden">
+      <div class="result-head"><div><div class="eyebrow">ANALYSIS REPORT</div><h2 id="report-name"></h2></div><label class="session-select">Flight session <select id="session-select"></select></label></div>
+      <div class="stats" id="stats"></div>
+      <nav class="tabs" aria-label="Осі"><button class="tab active" data-axis="0">Roll</button><button class="tab" data-axis="1">Pitch</button><button class="tab" data-axis="2">Yaw</button></nav>
+      <div class="charts">
+        <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">PID RESPONSE</span><h3>Step response</h3></div><span class="chart-unit">нормалізовано</span></div><canvas id="response-chart"></canvas><div class="legend"><span><i class="line green"></i>відгук системи</span><span class="hint">0.5 секунди після команди</span></div></article>
+        <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FLIGHT TRACE</span><h3>Вхід і gyro</h3></div><span class="chart-unit">°/s</span></div><canvas id="trace-chart"></canvas><div class="legend"><span><i class="line green"></i>PID loop input</span><span><i class="line blue"></i>gyro</span></div></article>
+        <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">THROTTLE</span><h3>Газ у польоті</h3></div><span class="chart-unit">%</span></div><canvas id="throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span></div></article>
+      </div>
+      <p class="footnote">Відгук оцінено деконволюцією PID loop input та gyro із регуляризацією Вінера і фільтром 25 Hz. Високий throttle, вітер та зовнішні рухи можуть впливати на результат.</p>
+    </section>
+    <footer><span>PID Analyzer · локальний інструмент для Betaflight Blackbox</span><a href="https://github.com/betaflight/blackbox-tools">Decoder: blackbox-tools</a></footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
