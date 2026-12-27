@@ -49,7 +49,7 @@ async function analyze(file) {
         if (message.type === 'done') resolve(message);
         if (message.type === 'error') reject(new Error(message.message));
       };
-      activeWorker.onerror = () => reject(new Error('Не вдалося завантажити WebAssembly decoder. Перевір наявність wasm/blackbox-decoder.mjs і .wasm.'));
+      activeWorker.onerror = () => reject(new Error('Не вдалося завантажити WebAssembly decoder. Перевір наявність wasm/blackbox-decoder.js і .wasm.'));
       activeWorker.postMessage({ file });
     });
     sessions = data.sessions; sessionIndex = 0;

@@ -1,0 +1,10 @@
+/*.js
+  Content-Type: text/javascript; charset=utf-8
+/*.wasm
+  Content-Type: application/wasm
+/*.webmanifest
+  Content-Type: application/manifest+json
+/wasm/*.js
+  Content-Type: text/javascript; charset=utf-8
+/wasm/*.wasm
+  Content-Type: application/wasm

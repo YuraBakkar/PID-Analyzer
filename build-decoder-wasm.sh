@@ -46,6 +46,6 @@ emcc \
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker \
   -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM=1 \
   -sEXPORTED_RUNTIME_METHODS=FS,callMain -sALLOW_MEMORY_GROWTH=1 \
-  -o "$OUT_DIR/blackbox-decoder.mjs"
+  -o "$OUT_DIR/blackbox-decoder.js"
 
-echo "Built $OUT_DIR/blackbox-decoder.mjs and blackbox-decoder.wasm"
+echo "Built $OUT_DIR/blackbox-decoder.js and blackbox-decoder.wasm"

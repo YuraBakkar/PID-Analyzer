@@ -1,11 +1,11 @@
-const CACHE_NAME = 'pid-analyzer-shell-v1';
+const CACHE_NAME = 'pid-analyzer-shell-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/app.js',
   '/decoder-worker.js',
-  '/wasm/blackbox-decoder.mjs',
+  '/wasm/blackbox-decoder.js',
   '/wasm/blackbox-decoder.wasm',
   '/manifest.webmanifest',
   '/icons/pid-192.png',

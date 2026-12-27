@@ -1,4 +1,4 @@
-import createBlackboxDecoder from '/wasm/blackbox-decoder.mjs';
+import createBlackboxDecoder from '/wasm/blackbox-decoder.js';
 
 const axes = ['Roll', 'Pitch', 'Yaw'];
 let decoderPromise;

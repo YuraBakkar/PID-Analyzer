@@ -11,11 +11,25 @@ source /шлях/до/emsdk/emsdk_env.sh
 ./build-decoder-wasm.sh
 ```
 
-Скрипт завантажить зафіксований revision офіційного [Betaflight blackbox-tools](https://github.com/betaflight/blackbox-tools/tree/113c9c91af89ee801345af5a2828280b81bd123d) у `.build/` і збере `wasm/blackbox-decoder.mjs` та `wasm/blackbox-decoder.wasm`. Ліцензія decoder’а лежить у `licenses/BLACKBOX-TOOLS-GPL-3.0.txt`.
+Скрипт завантажить зафіксований revision офіційного [Betaflight blackbox-tools](https://github.com/betaflight/blackbox-tools/tree/113c9c91af89ee801345af5a2828280b81bd123d) у `.build/` і збере `wasm/blackbox-decoder.js` та `wasm/blackbox-decoder.wasm`. Ліцензія decoder’а лежить у `licenses/BLACKBOX-TOOLS-GPL-3.0.txt`.
 
 ## Запуск
 
-Опублікуй файли проєкту в корені окремого HTTPS піддомену, наприклад `https://pid.example.com/`. Застосунок використовує абсолютні шляхи від `/`, тому піддомен має віддавати `index.html` з кореня. Static hosting має віддавати `.wasm` з MIME type `application/wasm`. Node backend не потрібен.
+Опублікуй файли проєкту в корені окремого HTTPS піддомену, наприклад `https://pid.example.com/`. Застосунок використовує абсолютні шляхи від `/`, тому піддомен має віддавати `index.html` з кореня. `.js` має віддаватися як `text/javascript`, `.wasm` як `application/wasm`. Для Apache доданий `.htaccess`; для Netlify/Cloudflare Pages — `_headers`. Для Nginx додай у `server` block:
+
+```nginx
+location ~* \.wasm$ {
+    default_type application/wasm;
+}
+location ~* \.webmanifest$ {
+    default_type application/manifest+json;
+}
+location ~* \.(js|mjs)$ {
+    default_type text/javascript;
+}
+```
+
+Node backend не потрібен.
 
 Додано PWA manifest, іконки та service worker: інтерфейс можна встановити з браузера, а shell і decoder кешуються для наступного офлайн запуску. Перший візит потребує мережі; після успішного кешування застосунок може стартувати офлайн. BBL обробляється локально в браузері.
 
