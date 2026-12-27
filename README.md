@@ -33,12 +33,18 @@ Node backend не потрібен.
 
 Додано PWA manifest, іконки та service worker: інтерфейс можна встановити з браузера, а shell і decoder кешуються для наступного офлайн запуску. Перший візит потребує мережі; після успішного кешування застосунок може стартувати офлайн. BBL обробляється локально в браузері.
 
-## Що показує
+## Перенесені можливості аналізатора
 
-- окремі польотні сесії з одного BBL;
-- step response для roll, pitch і yaw;
-- PID loop input разом із gyro;
-- throttle trace, частоту семплів і тривалість.
+Web app читає `.BBL`, декодує його офіційним `blackbox_decode` у WebAssembly і розбирає кожну польотну сесію з файлу. Можна вибрати або перетягнути кілька BBL за один раз. Розрахунок відбувається локально у браузері.
+
+Для кожної сесії доступні roll, pitch і yaw та два звіти:
+
+- **PID response:** gyro і PID loop input, throttle trace з TPA breakpoint, response по throttle або по часу логу, зважений low/high step response із розподілом вікон, лічильники вікон та оцінка якості.
+- **Noise & filters:** gyro, debug і D-term спектри за throttle, gyro noise із filter transmission, throttle trace і throttle distribution, Blackbox header та налаштування фільтрів.
+- Керовані межі шкал спектрів і кнопка `Auto`, яка підбирає межі за даними сесії.
+- PNG експорт активного звіту одразу для всіх трьох осей.
+
+Response зберігає метод старої версії: 1 s Hann-вікна з 16-кратним перекриттям, 0.5 s response, Wiener deconvolution із cutoff 25 Hz, low/high threshold 500°/s, відсікання слабкого input, ваги якості та гістограму response за throttle. Noise використовує 0.3 s Hann-вікна з 16-кратним перекриттям і відкидає останні приблизно 2 секунди.
 
 Вітер, зовнішні рухи, слабке збудження осі та високий throttle можуть впливати на оцінку step response.
 

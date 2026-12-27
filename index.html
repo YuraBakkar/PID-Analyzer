@@ -27,9 +27,9 @@
     </section>
 
     <section id="dropzone" class="dropzone" tabindex="0" aria-label="Завантажити BBL лог">
-      <input id="file" type="file" accept=".bbl,.BBL">
+      <input id="file" type="file" accept=".bbl,.BBL" multiple>
       <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-      <h2>Перетягни сюди BBL файл</h2>
+      <h2>Перетягни сюди BBL файл або кілька логів</h2>
       <p>або <button id="browse" class="text-button">обери на комп’ютері</button></p>
       <div class="upload-meta"><span>.BBL</span><span>дані не завантажуються на сервер</span></div>
     </section>
@@ -39,15 +39,39 @@
     <div id="decoder-warning" class="notice hidden">WebAssembly decoder ще не зібраний. Запусти <code>./build-decoder-wasm.sh</code>, щоб створити файли в <code>wasm/</code>.</div>
 
     <section id="results" class="results hidden">
-      <div class="result-head"><div><div class="eyebrow">ANALYSIS REPORT</div><h2 id="report-name"></h2></div><label class="session-select">Flight session <select id="session-select"></select></label></div>
+      <div class="result-head"><div><div class="eyebrow">ANALYSIS REPORT</div><h2 id="report-name"></h2></div><div class="result-actions"><label class="session-select">Flight session <select id="session-select"></select></label><button id="export-report" class="install-app" type="button">Зберегти звіт PNG</button></div></div>
       <div class="stats" id="stats"></div>
       <nav class="tabs" aria-label="Осі"><button class="tab active" data-axis="0">Roll</button><button class="tab" data-axis="1">Pitch</button><button class="tab" data-axis="2">Yaw</button></nav>
-      <div class="charts">
-        <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">PID RESPONSE</span><h3>Step response</h3></div><span class="chart-unit">нормалізовано</span></div><canvas id="response-chart"></canvas><div class="legend"><span><i class="line green"></i>відгук системи</span><span class="hint">0.5 секунди після команди</span></div></article>
-        <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FLIGHT TRACE</span><h3>Вхід і gyro</h3></div><span class="chart-unit">°/s</span></div><canvas id="trace-chart"></canvas><div class="legend"><span><i class="line green"></i>PID loop input</span><span><i class="line blue"></i>gyro</span></div></article>
-        <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">THROTTLE</span><h3>Газ у польоті</h3></div><span class="chart-unit">%</span></div><canvas id="throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span></div></article>
-      </div>
-      <p class="footnote">Відгук оцінено деконволюцією PID loop input та gyro із регуляризацією Вінера і фільтром 25 Hz. Високий throttle, вітер та зовнішні рухи можуть впливати на результат.</p>
+      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="response-view">PID response</button><button class="tab" data-view="noise-view">Noise &amp; filters</button></nav>
+      <section id="response-view" class="report-view">
+        <div class="charts">
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">FLIGHT TRACE</span><h3>PID loop input і gyro</h3></div><span class="chart-unit">°/s</span></div><canvas id="trace-chart"></canvas><div class="legend"><span><i class="line green"></i>PID loop input</span><span><i class="line blue"></i>gyro</span></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">WINDOW RESPONSE</span><h3>Step response за сесією</h3></div><div class="chart-switch"><button class="active" data-response-style="throttle">vs throttle</button><button data-response-style="log-time">vs log time</button></div></div><canvas id="response-throttle-chart"></canvas><canvas id="response-time-chart" class="hidden"></canvas></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">WEIGHTED RESPONSE</span><h3>Step response: low / high input</h3></div><span class="chart-unit">strength</span></div><canvas id="response-chart"></canvas><div class="legend"><span><i class="line blue"></i>input ≤ 500°/s</span><span><i class="line amber"></i>input &gt; 500°/s</span><span class="hint">напівпрозора заливка — розподіл відгуків</span></div></article>
+        </div>
+        <p class="footnote">Розрахунок відповідає legacy PID-Analyzer: 1 s Hann-вікна з 16-кратним перекриттям, Wiener deconvolution з cutoff 25 Hz, ваги якості, throttle гістограма та окремі low/high input маски.</p>
+      </section>
+      <section id="noise-view" class="report-view hidden">
+        <div class="noise-controls">
+          <div><strong>Noise plot limits</strong><span>Границі кольорових шкал, як у старому CLI</span></div>
+          <label>Gyro <input type="number" step="any" data-bound="0" value="1"> – <input type="number" step="any" data-bound="1" value="10.1"></label>
+          <label>Debug <input type="number" step="any" data-bound="2" value="1"> – <input type="number" step="any" data-bound="3" value="100"></label>
+          <label>D-term <input type="number" step="any" data-bound="4" value="1"> – <input type="number" step="any" data-bound="5" value="100"></label>
+          <label>Gyro spectrum <input type="number" step="any" data-bound="6" value="0"> – <input type="number" step="any" data-bound="7" value="4"></label>
+          <button id="auto-limits" type="button">Auto</button>
+        </div>
+        <div class="charts noise-charts">
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">GYRO NOISE</span><h3>Throttle × frequency</h3></div><span class="chart-unit">log color scale</span></div><canvas id="noise-gyro-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">DEBUG</span><h3>Throttle × frequency</h3></div><span class="chart-unit">log color scale</span></div><canvas id="noise-debug-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">D-TERM</span><h3>Throttle × frequency</h3></div><span class="chart-unit">log color scale</span></div><canvas id="noise-d-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FILTER TRANSMISSION</span><h3>Gyro noise and debug transmission</h3></div><span class="chart-unit">a.u. / %</span></div><canvas id="filter-chart"></canvas></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE TRACE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="noise-throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE DISTRIBUTION</span><h3>Usage across throttle</h3></div><span class="chart-unit">% of samples</span></div><canvas id="throttle-hist-chart"></canvas></article>
+        </div>
+        <article class="metadata-card"><div class="chart-kicker">BLACKBOX HEADER</div><div id="metadata-grid" class="metadata-grid"></div></article>
+        <p class="footnote">Noise spectra use 0.3 s Hann windows and 16× overlap, with the final ~2 s excluded as in the original analyzer. Debug transmission is weighted by gyro throttle occupancy.</p>
+      </section>
     </section>
     <footer><span>PID Analyzer · BBL обробляється на цьому пристрої</span><a href="https://github.com/betaflight/blackbox-tools">Decoder: blackbox-tools</a></footer>
   </main>

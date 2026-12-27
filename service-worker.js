@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pid-analyzer-shell-v2';
+const CACHE_NAME = 'pid-analyzer-shell-v4';
 const APP_SHELL = [
   '/',
   '/index.html',

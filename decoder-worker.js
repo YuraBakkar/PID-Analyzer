@@ -1,154 +1,562 @@
 import createBlackboxDecoder from '/wasm/blackbox-decoder.js';
 
-const axes = ['Roll', 'Pitch', 'Yaw'];
-let decoderPromise;
+const AXES = ['roll', 'pitch', 'yaw'];
+const RESPONSE_RANGE = [-1.5, 3.5];
+const RESPONSE_BINS = 1000;
+const RESPONSE_THRESHOLD = 500;
+const twiddleCache = new Map();
 
 function parseCsv(text) {
   const lines = text.split(/\r?\n/);
-  const headerIndex = lines.findIndex(line => /(^|,)\s*time \(us\)\s*(,|$)/i.test(line));
-  if (headerIndex < 0) throw new Error('Decoder не створив CSV із колонкою time (us).');
-  const split = line => line.split(',').map(v => v.trim().replace(/^"|"$/g, ''));
-  const headers = split(lines[headerIndex]);
-  const index = Object.fromEntries(headers.map((h, i) => [h, i]));
-  const data = [];
-  for (let i = headerIndex + 1; i < lines.length; i++) {
+  const headerLine = lines.findIndex(line => /(^|,)\s*time \(us\)\s*(,|$)/i.test(line));
+  if (headerLine < 0) throw new Error('Decoder не створив CSV із колонкою time (us).');
+  const split = line => line.split(',').map(value => value.trim().replace(/^"|"$/g, ''));
+  const headers = split(lines[headerLine]);
+  const index = Object.fromEntries(headers.map((name, i) => [name, i]));
+  const rows = [];
+  for (let i = headerLine + 1; i < lines.length; i++) {
     if (!lines[i]) continue;
-    const fields = split(lines[i]);
-    if (fields.length === headers.length) data.push(fields.map(Number));
+    const values = split(lines[i]);
+    if (values.length === headers.length) rows.push(values.map(Number));
   }
-  return { headers, index, data };
+  return { headers, index, rows };
 }
 
-function fft(re, im, inverse = false) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const angle = (inverse ? 2 : -2) * Math.PI / len;
-    const wr0 = Math.cos(angle), wi0 = Math.sin(angle);
-    for (let i = 0; i < n; i += len) {
-      let wr = 1, wi = 0;
-      for (let j = 0; j < len / 2; j++) {
-        const u = i + j, v = u + len / 2;
-        const vr = re[v] * wr - im[v] * wi, vi = re[v] * wi + im[v] * wr;
-        re[v] = re[u] - vr; im[v] = im[u] - vi; re[u] += vr; im[u] += vi;
-        const next = wr * wr0 - wi * wi0; wi = wr * wi0 + wi * wr0; wr = next;
-      }
-    }
-  }
-  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
-}
-
-function stepResponse(inputs, outputs, dt) {
-  const n = Math.min(4096, 2 ** Math.floor(Math.log2(inputs.length)));
-  const hop = Math.max(512, Math.floor(n / 4));
-  if (n < 256 || inputs.length < n || !(dt > 0)) return [];
-  const xr = new Float64Array(n), xi = new Float64Array(n), yr = new Float64Array(n), yi = new Float64Array(n);
-  const cr = new Float64Array(n), ci = new Float64Array(n), xx = new Float64Array(n);
-  const win = Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1)));
-  let count = 0;
-  for (let start = 0; start + n <= inputs.length; start += hop) {
-    let mx = 0, my = 0;
-    for (let i = 0; i < n; i++) { mx += inputs[start + i]; my += outputs[start + i]; }
-    mx /= n; my /= n;
-    for (let i = 0; i < n; i++) { xr[i] = (inputs[start + i] - mx) * win[i]; yr[i] = (outputs[start + i] - my) * win[i]; xi[i] = yi[i] = 0; }
-    fft(xr, xi); fft(yr, yi);
-    for (let k = 0; k < n; k++) { cr[k] += xr[k] * yr[k] + xi[k] * yi[k]; ci[k] += xr[k] * yi[k] - xi[k] * yr[k]; xx[k] += xr[k] * xr[k] + xi[k] * xi[k]; }
-    count++;
-  }
-  if (!count) return [];
-  let max = 0;
-  for (let k = 0; k < n; k++) if (xx[k] > max) max = xx[k];
-  for (let k = 0; k < n; k++) {
-    const f = Math.min(k, n - k) / (n * dt);
-    const cutoff = 1 / (1 + Math.exp(Math.min(60, Math.max(-60, (f - 25) / 2))));
-    const a = cutoff / (xx[k] + max * 1e-5);
-    xr[k] = cr[k] * a; xi[k] = ci[k] * a;
-  }
-  fft(xr, xi, true);
-  const length = Math.min(Math.floor(0.5 / dt), n / 2);
-  let total = 0; const out = [];
-  for (let i = 0; i < length; i++) { total += xr[i]; out.push([i * dt, total]); }
-  let peak = 0;
-  for (const point of out) peak = Math.max(peak, Math.abs(point[1]));
-  peak ||= 1;
-  return out.map(([t, y]) => [Number(t.toFixed(4)), Number((y / peak).toFixed(4))]);
-}
-
-function summarize(csv, logName, metadata = {}) {
-  const { index, data } = csv;
-  const timeCol = index['time (us)'];
-  const throttleCol = index['rcCommand[3]'];
-  const pCols = [0, 1, 2].map(a => index[`axisP[${a}]`]);
-  const gyroPrefix = ['gyroADC', 'gyroData', 'ugyroADC'].find(prefix => index[`${prefix}[0]`] !== undefined);
-  if (!gyroPrefix || pCols.some(i => i === undefined)) throw new Error('У логу бракує даних gyro або axisP для аналізу.');
-  const gyroCols = [0, 1, 2].map(a => index[`${gyroPrefix}[${a}]`]);
-  const pCoeffs = [0, 1, 2].map(a => Number(metadata[`${['roll', 'pitch', 'yaw'][a]}PID`]?.split(',')[0]) || 0);
-  const sampleStep = data.length > 1 ? (data[data.length - 1][timeCol] - data[0][timeCol]) / (data.length - 1) : 0;
-  const dt = sampleStep / 1e6;
-  const stride = Math.max(1, Math.ceil(data.length / 5000));
-  const traces = axes.map((name, a) => {
-    const samples = [], inputs = [], outputs = [];
-    const gain = pCoeffs[a] > 0 ? 0.032029 * pCoeffs[a] : 1;
-    for (const row of data) {
-      const gyro = row[gyroCols[a]], pterm = row[pCols[a]];
-      inputs.push(pCoeffs[a] > 0 ? gyro + pterm / gain : gyro + pterm);
-      outputs.push(gyro);
-    }
-    for (let r = 0; r < data.length; r += stride) samples.push([data[r][timeCol] / 1e6, inputs[r], outputs[r]]);
-    const peak = values => values.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-    return { name, samples, response: stepResponse(inputs, outputs, dt), inputPeak: Math.round(peak(samples.map(p => p[1]))), gyroPeak: Math.round(peak(samples.map(p => p[2]))), p: pCoeffs[a] || null };
-  });
-  const throttleMax = Number(metadata.maxThrottle) || 2000;
-  const throttle = throttleCol === undefined ? [] : data.filter((_, i) => i % stride === 0).map(row => [row[timeCol] / 1e6, Math.max(0, Math.min(100, (row[throttleCol] - 1000) * 100 / (throttleMax - 1000)))]);
-  return { name: logName, duration: data.length ? (data[data.length - 1][timeCol] - data[0][timeCol]) / 1e6 : 0, sampleRate: sampleStep > 0 ? Math.round(1e6 / sampleStep) : 0, rows: data.length, throttle, traces };
-}
-
-function extractMetadata(bytes) {
+function parseHeaderBlocks(bytes) {
   const text = new TextDecoder('latin1').decode(bytes);
-  const metadata = { rollPID: [], pitchPID: [], yawPID: [], maxThrottle: [] };
-  const keys = { 'rollPID:': 'rollPID', 'pitchPID:': 'pitchPID', 'yawPID:': 'yawPID', 'maxthrottle:': 'maxThrottle' };
+  const mappings = [
+    [['dynThrPID:'], 'dynThrottle'], [['Craft name:'], 'craftName'], [['Firmware type:'], 'fwType'],
+    [['Firmware revision:'], 'version'], [['Firmware date:'], 'date'],
+    [['rcRate:', 'rc_rate:'], 'rcRate'], [['rcExpo:', 'rc_expo:'], 'rcExpo'],
+    [['rcYawExpo:', 'rc_expo_yaw:'], 'rcYawExpo'], [['rcYawRate:', 'rc_rate_yaw:'], 'rcYawRate'],
+    [['rates:'], 'rates'], [['rollPID:'], 'rollPID'], [['pitchPID:'], 'pitchPID'], [['yawPID:'], 'yawPID'],
+    [['deadband:'], 'deadBand'], [['yaw_deadband:'], 'yawDeadBand'],
+    [['tpa_breakpoint:'], 'tpa_breakpoint'], [['minthrottle:'], 'minThrottle'], [['maxthrottle:'], 'maxThrottle'],
+    [['dtermSetpointWeight:', 'dterm_setpoint_weight:'], 'dTermSetPoint'],
+    [['vbat_pid_compensation:', 'vbat_pid_gain:'], 'vbatComp'], [['gyro_lpf:'], 'gyro_lpf'],
+    [['gyro_lowpass_type:'], 'gyro_lowpass_type'], [['gyro_lowpass_hz:', 'gyro_lpf_hz:'], 'gyro_lowpass_hz'],
+    [['gyro_notch_hz:'], 'gyro_notch_hz'], [['gyro_notch_cutoff:'], 'gyro_notch_cutoff'],
+    [['dterm_filter_type:'], 'dterm_filter_type'], [['dterm_lpf_hz:'], 'dterm_lpf_hz'],
+    [['yaw_lpf_hz:'], 'yaw_lpf_hz'], [['dterm_notch_hz:'], 'dterm_notch_hz'],
+    [['dterm_notch_cutoff:'], 'dterm_notch_cutoff'], [['debug_mode:'], 'debug_mode']
+  ];
+  const blocks = [];
+  let current = null;
   for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith('H ')) continue;
-    for (const [key, out] of Object.entries(keys)) if (line.startsWith(`H ${key}`)) metadata[out].push(line.slice(2 + key.length).trim());
+    if (line.startsWith('H Product:')) {
+      if (current) blocks.push(current);
+      current = {};
+    }
+    if (!current || !line.startsWith('H ')) continue;
+    const lower = line.toLowerCase();
+    for (const [keys, field] of mappings) {
+      const key = keys.find(candidate => lower.includes(candidate.toLowerCase()));
+      if (key) current[field] = line.slice(line.indexOf(':') + 1).trim();
+    }
   }
+  if (current) blocks.push(current);
+  return blocks;
+}
+
+function nextFactor(n) {
+  for (let factor = 2; factor * factor <= n; factor++) if (n % factor === 0) return factor;
+  return n;
+}
+
+function twiddles(n) {
+  if (!twiddleCache.has(n)) {
+    const cos = new Float64Array(n), sin = new Float64Array(n);
+    for (let i = 0; i < n; i++) { const angle = 2 * Math.PI * i / n; cos[i] = Math.cos(angle); sin[i] = Math.sin(angle); }
+    twiddleCache.set(n, [cos, sin]);
+  }
+  return twiddleCache.get(n);
+}
+
+// Mixed-radix Cooley–Tukey FFT. Decoder windows are padded to multiples of 1024,
+// which are not always powers of two (for example, 6144 samples).
+function fft(inputReal, inputImag, inverse = false, normalize = true) {
+  const n = inputReal.length;
+  if (n === 1) return [inputReal, inputImag];
+  const radix = nextFactor(n), span = n / radix;
+  const [cos, sin] = twiddles(n);
+  const partsReal = new Array(radix), partsImag = new Array(radix);
+  for (let part = 0; part < radix; part++) {
+    const real = new Float64Array(span), imag = new Float64Array(span);
+    for (let i = 0; i < span; i++) { real[i] = inputReal[i * radix + part]; imag[i] = inputImag[i * radix + part]; }
+    [partsReal[part], partsImag[part]] = fft(real, imag, inverse, false);
+  }
+  const outReal = new Float64Array(n), outImag = new Float64Array(n);
+  const sign = inverse ? 1 : -1;
+  for (let k0 = 0; k0 < span; k0++) {
+    for (let lane = 0; lane < radix; lane++) {
+      const k = k0 + lane * span;
+      let real = 0, imag = 0;
+      for (let part = 0; part < radix; part++) {
+        const ti = (part * k) % n;
+        const c = cos[ti], s = sign * sin[ti];
+        real += partsReal[part][k0] * c - partsImag[part][k0] * s;
+        imag += partsReal[part][k0] * s + partsImag[part][k0] * c;
+      }
+      outReal[k] = real; outImag[k] = imag;
+    }
+  }
+  if (inverse && normalize) for (let i = 0; i < n; i++) { outReal[i] /= n; outImag[i] /= n; }
+  return [outReal, outImag];
+}
+
+function gaussianKernel(sigma) {
+  if (!(sigma > 0)) return { radius: 0, values: new Float64Array([1]) };
+  const radius = Math.floor(4 * sigma + 0.5), values = new Float64Array(radius * 2 + 1);
+  let sum = 0;
+  for (let i = -radius; i <= radius; i++) { const value = Math.exp(-0.5 * (i / sigma) ** 2); values[i + radius] = value; sum += value; }
+  for (let i = 0; i < values.length; i++) values[i] /= sum;
+  return { radius, values };
+}
+
+function gaussian1d(source, sigma) {
+  const { radius, values } = gaussianKernel(sigma), output = new Float64Array(source.length);
+  for (let i = 0; i < source.length; i++) {
+    let sum = 0;
+    const lo = Math.max(0, i - radius), hi = Math.min(source.length - 1, i + radius);
+    for (let j = lo; j <= hi; j++) sum += source[j] * values[j - i + radius];
+    output[i] = sum;
+  }
+  return output;
+}
+
+function hann(length) {
+  const result = new Float64Array(length);
+  for (let i = 0; i < length; i++) result[i] = length <= 1 ? 1 : 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (length - 1));
+  return result;
+}
+
+function normalizedMask(values) {
+  let min = Infinity, max = -Infinity;
+  for (const value of values) { if (value < min) min = value; if (value > max) max = value; }
+  const range = max - min;
+  const out = new Float64Array(values.length);
+  if (!(range > 0)) return out;
+  for (let i = 0; i < values.length; i++) out[i] = (values[i] - min) / range;
+  return out;
+}
+
+function wienerSn(fftLength, dt, cutoff = 25) {
+  const sn = new Float64Array(fftLength);
+  let low = Infinity, high = -Infinity;
+  const lowerClip = cutoff - 1e-9;
+  for (let k = 0; k < fftLength; k++) {
+    const signed = k <= fftLength / 2 ? k : k - fftLength;
+    const frequency = Math.abs(signed / (fftLength * dt));
+    const value = Math.min(cutoff, Math.max(lowerClip, frequency));
+    sn[k] = value;
+    low = Math.min(low, value); high = Math.max(high, value);
+  }
+  const range = high - low;
+  let lowPassLength = 0;
+  for (let i = 0; i < fftLength; i++) {
+    sn[i] = range > 0 ? (sn[i] - low) / range : 0;
+    lowPassLength += 1 - sn[i];
+  }
+  const smoothed = gaussian1d(sn, lowPassLength / 6);
+  const normalized = normalizedMask(smoothed);
+  for (let i = 0; i < fftLength; i++) sn[i] = 10 * (-normalized[i] + 1 + 1e-9);
+  return sn;
+}
+
+function windowStarts(length, frameLength, overlap) {
+  const shift = Math.floor(frameLength / overlap);
+  if (shift < 1) return [];
+  const count = Math.floor(length / shift) - overlap;
+  return Array.from({ length: Math.max(0, count) }, (_, i) => i * shift);
+}
+
+function equalize(times, signals) {
+  const length = times.length;
+  if (length < 2) return { time: times, signals };
+  const start = times[0], end = times[length - 1], dt = (end - start) / (length - 1);
+  const output = signals.map(() => new Float64Array(length));
+  let cursor = 0;
+  for (let i = 0; i < length; i++) {
+    const target = start + i * dt;
+    while (cursor < length - 2 && times[cursor + 1] < target) cursor++;
+    const span = times[cursor + 1] - times[cursor];
+    const ratio = span ? (target - times[cursor]) / span : 0;
+    for (let signal = 0; signal < signals.length; signal++) output[signal][i] = signals[signal][cursor] + ratio * (signals[signal][cursor + 1] - signals[signal][cursor]);
+  }
+  const time = new Float64Array(length);
+  for (let i = 0; i < length; i++) time[i] = start + i * dt;
+  return { time, signals: output };
+}
+
+function histogramIndex(value, min, max, count) {
+  if (value < min || value > max || !(max > min)) return -1;
+  if (value === max) return count - 1;
+  return Math.floor((value - min) / (max - min) * count);
+}
+
+function histogram1d(values, bins, min, max) {
+  const counts = new Float64Array(bins);
+  for (const value of values) { const bin = histogramIndex(value, min, max, bins); if (bin >= 0) counts[bin]++; }
+  return counts;
+}
+
+function gaussianRowsByColumn(hist, rows, columns, sigma) {
+  const { radius, values } = gaussianKernel(sigma);
+  const output = new Float64Array(hist.length);
+  for (let col = 0; col < columns; col++) {
+    for (let row = 0; row < rows; row++) {
+      const value = hist[row * columns + col];
+      if (!value) continue;
+      const lo = Math.max(0, row - radius), hi = Math.min(rows - 1, row + radius);
+      for (let target = lo; target <= hi; target++) output[target * columns + col] += value * values[target - row + radius];
+    }
+    let max = 0;
+    for (let row = 0; row < rows; row++) if (output[row * columns + col] > max) max = output[row * columns + col];
+    if (max > 0) for (let row = 0; row < rows; row++) output[row * columns + col] /= max;
+  }
+  return output;
+}
+
+function weightedMode(values, selected, timeResponse) {
+  const rows = RESPONSE_BINS, columns = timeResponse.length;
+  const hist = new Float64Array(rows * columns);
+  const span = RESPONSE_RANGE[1] - RESPONSE_RANGE[0];
+  const timeBins = new Int32Array(columns);
+  for (let col = 0; col < columns; col++) timeBins[col] = histogramIndex(timeResponse[col], timeResponse[0], timeResponse.at(-1), columns);
+  for (let window = 0; window < values.length / columns; window++) {
+    if (!selected[window]) continue;
+    const offset = window * columns;
+    for (let col = 0; col < columns; col++) {
+      const value = values[offset + col];
+      const bin = histogramIndex(value, RESPONSE_RANGE[0], RESPONSE_RANGE[1], rows);
+      const timeBin = timeBins[col];
+      if (bin >= 0 && timeBin >= 0) hist[bin * columns + timeBin] += 1;
+    }
+  }
+  let total = 0;
+  for (const value of hist) total += value;
+  const smoothed = total ? gaussianRowsByColumn(hist, rows, columns, 7) : new Float64Array(hist.length);
+  const responseY = new Float64Array(rows);
+  for (let i = 0; i < rows; i++) responseY[i] = RESPONSE_RANGE[0] + span * i / (rows - 1);
+  const average = new Float64Array(columns), std = new Float64Array(columns);
+  for (let col = 0; col < columns; col++) {
+    let weighted = 0, weightSum = 0, errorBins = 0;
+    for (let row = 0; row < rows; row++) {
+      const smooth = smoothed[row * columns + col];
+      const weight = smooth * smooth;
+      weighted += responseY[row] * weight; weightSum += weight;
+      if (hist[row * columns + col] > 0.5) errorBins += 0.5 / (rows / span);
+    }
+    average[col] = weightSum ? weighted / weightSum : 0;
+    std[col] = errorBins;
+  }
+  return { average, std, density: smoothed, densityRows: rows, densityColumns: columns, responseY };
+}
+
+function makeThrottleResponse(maxThrottle, toolow, quality, response, timeResponse) {
+  const columns = 101, rows = timeResponse.length;
+  const hist = new Float64Array(rows * columns);
+  const xValues = new Float64Array(maxThrottle.length);
+  for (let i = 0; i < xValues.length; i++) xValues[i] = maxThrottle[i] * (2 * (toolow[i] * quality[i]) - 1);
+  const throttleCounts = histogram1d(xValues, columns, 0, 100);
+  const responseColumns = timeResponse.length;
+  const timeBins = new Int32Array(responseColumns);
+  for (let t = 0; t < responseColumns; t++) timeBins[t] = histogramIndex(timeResponse[t], timeResponse[0], timeResponse.at(-1), rows);
+  for (let window = 0; window < xValues.length; window++) {
+    const bin = histogramIndex(xValues[window], 0, 100, columns);
+    if (bin < 0) continue;
+    for (let t = 0; t < responseColumns; t++) {
+      const value = response[window * responseColumns + t] * (toolow[window] ? 1 : 0);
+      if (timeBins[t] >= 0) hist[timeBins[t] * columns + bin] += value;
+    }
+  }
+  const normalized = new Float64Array(hist.length);
+  for (let t = 0; t < rows; t++) for (let bin = 0; bin < columns; bin++) normalized[t * columns + bin] = Math.abs(hist[t * columns + bin]) / (throttleCounts[bin] + 1e-9);
+  return { values: normalized, rows, columns, throttleEdges: Float64Array.from({ length: columns + 1 }, (_, i) => i * 100 / columns), time: timeResponse };
+}
+
+function traceWindows(data, frameLength, overlap) {
+  const starts = windowStarts(data.time.length, frameLength, overlap);
+  return starts.map(start => ({ start, end: start + frameLength }));
+}
+
+function deconvolveWindows(input, gyro, time, windows, frameLength, responseLength, dt) {
+  const fftLength = frameLength + (1024 - (frameLength % 1024));
+  const sn = wienerSn(fftLength, dt, 25);
+  const win = hann(frameLength), responses = new Float64Array(windows.length * responseLength);
+  const maxInput = new Float64Array(windows.length), maxThrottle = new Float64Array(windows.length), avgTime = new Float64Array(windows.length), avgInput = new Float64Array(windows.length);
+  for (let w = 0; w < windows.length; w++) {
+    const { start } = windows[w];
+    const hr = new Float64Array(fftLength), hi = new Float64Array(fftLength), gr = new Float64Array(fftLength), gi = new Float64Array(fftLength);
+    let thrMax = 0, inputAbs = 0, inputPeak = 0, timeSum = 0;
+    for (let i = 0; i < frameLength; i++) {
+      const weightedInput = input[start + i] * win[i];
+      const weightedGyro = gyro[start + i] * win[i];
+      hr[i] = weightedInput; gr[i] = weightedGyro;
+      inputAbs += Math.abs(weightedInput); inputPeak = Math.max(inputPeak, Math.abs(weightedInput));
+      timeSum += time[start + i];
+    }
+    const [Hreal, Himag] = fft(hr, hi);
+    const [Greal, Gimag] = fft(gr, gi);
+    const ir = new Float64Array(fftLength), ii = new Float64Array(fftLength);
+    for (let k = 0; k < fftLength; k++) {
+      const denominator = Hreal[k] * Hreal[k] + Himag[k] * Himag[k] + 1 / sn[k];
+      ir[k] = (Greal[k] * Hreal[k] + Gimag[k] * Himag[k]) / denominator;
+      ii[k] = (Gimag[k] * Hreal[k] - Greal[k] * Himag[k]) / denominator;
+    }
+    const [impulse] = fft(ir, ii, true);
+    let cumulative = 0;
+    for (let t = 0; t < responseLength; t++) { cumulative += impulse[t]; responses[w * responseLength + t] = cumulative; }
+    maxInput[w] = inputPeak; avgInput[w] = inputAbs / frameLength; avgTime[w] = timeSum / frameLength;
+  }
+  return { responses, maxInput, maxThrottle, avgTime, avgInput };
+}
+
+function noiseSpectrum(time, throttle, signal, windows, frameLength) {
+  const trim = Math.floor(16 * 2 / 0.3);
+  const active = windows.slice(0, Math.max(0, windows.length - trim));
+  const fftLength = frameLength + (1024 - frameLength % 1024);
+  const frequencyCount = Math.floor((fftLength / 2 + 1) / 4);
+  const win = hann(frameLength);
+  const throttleCounts = new Float64Array(101);
+  const hist = new Float64Array(frequencyCount * 101);
+  const maxFreq = 1 / (2 * (time[1] - time[0]));
+  for (const { start } of active) {
+    const real = new Float64Array(fftLength), imag = new Float64Array(fftLength);
+    let maxThr = 0;
+    for (let i = 0; i < frameLength; i++) {
+      real[i] = signal[start + i] * win[i];
+      maxThr = Math.max(maxThr, Math.abs(throttle[start + i] * win[i]));
+    }
+    const [freqReal] = fft(real, imag);
+    const throttleBin = histogramIndex(maxThr, 0, 100, 101);
+    if (throttleBin >= 0) throttleCounts[throttleBin]++;
+    if (throttleBin < 0) continue;
+    const scale = 1 / Math.sqrt(fftLength);
+    for (let k = 0; k <= fftLength / 2; k++) {
+      const frequency = k / (fftLength * (time[1] - time[0]));
+      const fbin = histogramIndex(frequency, 0, maxFreq, frequencyCount);
+      if (fbin >= 0) hist[fbin * 101 + throttleBin] += Math.abs(freqReal[k] * scale);
+    }
+  }
+  const normalized = new Float64Array(hist.length);
+  for (let f = 0; f < frequencyCount; f++) for (let thr = 0; thr < 101; thr++) normalized[f * 101 + thr] = hist[f * 101 + thr] / (throttleCounts[thr] + 1e-9);
+  const { radius, values: kernel } = gaussianKernel(3);
+  const smooth = new Float64Array(hist.length);
+  for (let f = 0; f < frequencyCount; f++) {
+    for (let thr = 0; thr < 101; thr++) {
+      let sum = 0;
+      const lo = Math.max(0, thr - radius), hi = Math.min(100, thr + radius);
+      for (let k = lo; k <= hi; k++) sum += normalized[f * 101 + k] * kernel[k - thr + radius];
+      smooth[f * 101 + thr] = sum;
+    }
+  }
+  const frequencyEdges = Float64Array.from({ length: frequencyCount + 1 }, (_, i) => i * 4 / (fftLength * (time[1] - time[0])));
+  const throttleEdges = Float64Array.from({ length: 102 }, (_, i) => i * 100 / 101);
+  const limitMask = normalizedMask(Float64Array.from({ length: frequencyCount }, (_, i) => Math.min(100, Math.max(100 - 1e-9, frequencyEdges[i]))));
+  let max = 0;
+  for (let f = 0; f < frequencyCount; f++) for (let thr = 0; thr < 101; thr++) max = Math.max(max, smooth[f * 101 + thr] * limitMask[f]);
+  let histSum = 0;
+  for (const value of hist) histSum += value;
+  return { hist, smooth, rows: frequencyCount, columns: 101, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
+}
+
+function analyzeTrace(rows, index, header, axis, progressLabel) {
+  const axisName = AXES[axis], rcIndex = index[`rcCommand[${axis}]`];
+  const pIndex = index[`axisP[${axis}]`], dIndex = index[`axisD[${axis}]`], iIndex = index[`axisI[${axis}]`];
+  const gyroPrefix = ['gyroADC', 'gyroData', 'ugyroADC'].find(prefix => index[`${prefix}[0]`] !== undefined);
+  if (!gyroPrefix) throw new Error(`У логу бракує gyro для ${axisName}.`);
+  const gyroIndex = index[`${gyroPrefix}[${axis}]`];
+  const debugIndex = index[`debug[${axis}]`];
+  const throttleIndex = index['rcCommand[3]'];
+  const timeIndex = index['time (us)'];
+  const maxThrottle = Number(header.maxThrottle) || 2000;
+  const fw = header.fwType || '';
+  const pGain = /KISS|Raceflight/i.test(fw) ? 1 : Number((header[`${axisName}PID`] || '').split(',')[0]);
+  if (!/KISS|Raceflight/i.test(fw) && !header[`${axisName}PID`]) throw new Error(`У Blackbox header відсутній ${axisName} PID gain.`);
+  const throttle = new Float64Array(rows.length), time = new Float64Array(rows.length);
+  const gyro = new Float64Array(rows.length), pterm = new Float64Array(rows.length), dterm = new Float64Array(rows.length), debug = new Float64Array(rows.length);
+  const input = new Float64Array(rows.length), pidSum = new Float64Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    time[i] = row[timeIndex] * 1e-6;
+    throttle[i] = ((row[throttleIndex] - 1000) / (maxThrottle - 1000)) * 100;
+    gyro[i] = row[gyroIndex]; pterm[i] = pIndex === undefined ? 0 : row[pIndex];
+    dterm[i] = dIndex === undefined ? 0 : row[dIndex];
+    debug[i] = debugIndex === undefined ? 0 : row[debugIndex];
+    const integral = iIndex === undefined ? 0 : row[iIndex];
+    input[i] = gyro[i] + pterm[i] / (0.032029 * pGain);
+    pidSum[i] = pterm[i] + integral + dterm[i];
+  }
+  const equalized = equalize(time, [input, gyro, throttle, dterm, debug, pidSum]);
+  const t = equalized.time, [u, g, thr, d, dbg] = equalized.signals;
+  if (t.length < 4) throw new Error(`Недостатньо рядків для аналізу ${axisName}.`);
+  const dt = t[1] - t[0], rate = 1 / dt;
+  const frameLength = Math.floor(rate), responseLength = Math.floor(0.5 * rate);
+  const noiseFrameLength = Math.floor(0.3 * rate);
+  if (frameLength < 2 || noiseFrameLength < 2 || responseLength < 2) throw new Error(`Частота семплів надто низька для ${axisName}.`);
+  const starts = traceWindows({ time: t }, frameLength, 16);
+  const responseTime = Float64Array.from({ length: responseLength }, (_, i) => i * dt);
+  const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt);
+  const maxThrottleWindow = new Float64Array(starts.length);
+  const responseMaxInput = deconvolved.maxInput;
+  for (let w = 0; w < starts.length; w++) {
+    const { start } = starts[w];
+    let thrMax = 0;
+    for (let i = 0; i < frameLength; i++) thrMax = Math.max(thrMax, Math.abs(thr[start + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (frameLength - 1)))));
+    maxThrottleWindow[w] = thrMax;
+  }
+  deconvolved.maxThrottle.set(maxThrottleWindow);
+  const low = new Uint8Array(starts.length), high = new Uint8Array(starts.length), toolow = new Uint8Array(starts.length);
+  let highCount = 0, eligibleCount = 0;
+  for (let i = 0; i < starts.length; i++) {
+    low[i] = responseMaxInput[i] <= RESPONSE_THRESHOLD ? 1 : 0;
+    high[i] = responseMaxInput[i] > RESPONSE_THRESHOLD ? 1 : 0;
+    toolow[i] = responseMaxInput[i] > 20 ? 1 : 0;
+    highCount += high[i]; eligibleCount += toolow[i];
+  }
+  if (highCount < 10) high.fill(0);
+  if (eligibleCount < 10) toolow.fill(0);
+  const fullSelected = Uint8Array.from(toolow, value => value);
+  const full = weightedMode(deconvolved.responses, fullSelected, responseTime);
+  const deviations = new Float64Array(starts.length);
+  for (let w = 0; w < starts.length; w++) {
+    let sum = 0;
+    for (let i = 0; i < responseLength; i++) sum += Math.abs(deconvolved.responses[w * responseLength + i] - full.average[i]);
+    deviations[w] = Math.min(0.5, Math.max(0.5 - 1e-9, sum / responseLength));
+  }
+  const qualityMask = normalizedMask(deviations);
+  const quality = new Float64Array(starts.length);
+  for (let w = 0; w < starts.length; w++) quality[w] = 1 - qualityMask[w];
+  const throttleResponse = makeThrottleResponse(maxThrottleWindow, toolow, quality, deconvolved.responses, responseTime);
+  const lowSelected = new Uint8Array(starts.length), highSelected = new Uint8Array(starts.length);
+  for (let w = 0; w < starts.length; w++) { lowSelected[w] = low[w] * toolow[w]; highSelected[w] = high[w] * toolow[w]; }
+  const lowResponse = weightedMode(deconvolved.responses, lowSelected, responseTime);
+  const highResponse = high.some(Boolean) ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
+  const noiseStarts = traceWindows({ time: t }, noiseFrameLength, 16);
+  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength);
+  const noiseD = noiseSpectrum(t, thr, d, noiseStarts, noiseFrameLength);
+  const noiseDebug = noiseSpectrum(t, thr, dbg, noiseStarts, noiseFrameLength);
+  const filterTransmission = new Float64Array(noiseGyro.rows);
+  if (noiseDebug.histSum > 0) {
+    let weightSum = 0;
+    for (let b = 0; b < 101; b++) weightSum += Math.min(1, Math.max(0, noiseGyro.throttleCounts[b]));
+    for (let f = 0; f < noiseGyro.rows; f++) {
+      let gy = 0, db = 0;
+      for (let b = 0; b < 101; b++) {
+        const weight = Math.min(1, Math.max(0, noiseGyro.throttleCounts[b]));
+        gy += noiseGyro.hist[f * 101 + b] * weight; db += noiseDebug.hist[f * 101 + b] * weight;
+      }
+      filterTransmission[f] = db ? (gy / weightSum) / (db / weightSum) : Infinity;
+    }
+  }
+  const meanGyroSpectrum = new Float64Array(noiseGyro.rows);
+  for (let f = 0; f < noiseGyro.rows; f++) {
+    let sum = 0;
+    for (let b = 0; b < 101; b++) sum += noiseGyro.smooth[f * 101 + b];
+    meanGyroSpectrum[f] = sum / 101;
+  }
+  const histThrottle = histogram1d(thr, 100, 0, 100);
+  let sampleTotal = 0;
+  for (const value of histThrottle) sampleTotal += value;
+  if (sampleTotal) for (let i = 0; i < histThrottle.length; i++) histThrottle[i] /= sampleTotal;
+  const stride = Math.max(1, Math.ceil(t.length / 5000));
+  const samples = [];
+  for (let i = 0; i < t.length; i += stride) samples.push([t[i], u[i], g[i], thr[i]]);
+  let traceLimit = 0;
+  for (let i = 0; i < t.length; i++) traceLimit = Math.max(traceLimit, Math.abs(u[i]), Math.abs(g[i]));
+  const responseByTime = new Float64Array(deconvolved.responses.length);
+  for (let window = 0; window < starts.length; window++) for (let i = 0; i < responseLength; i++) responseByTime[i * starts.length + window] = deconvolved.responses[window * responseLength + i];
+  const windowsMeta = {
+    total: starts.length,
+    eligible: eligibleCount,
+    low: lowSelected.reduce((sum, value) => sum + value, 0),
+    high: highSelected.reduce((sum, value) => sum + value, 0),
+    avgInput: deconvolved.avgInput,
+    avgTime: deconvolved.avgTime
+  };
+  postMessage({ type: 'progress', text: `${progressLabel}: response і noise спектри готові` });
+  return {
+    name: axisName, p: pGain, samples, traceLimit,
+    responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
+    lowResponse, highResponse, throttleResponse,
+    noiseGyro, noiseDebug, noiseD, filterTransmission, meanGyroSpectrum,
+    throttleHistogram: histThrottle, throttleEdges: Float64Array.from({ length: 101 }, (_, i) => i),
+    tpaPercent: /KISS|Raceflight/i.test(fw) ? 0 : (Number(header.tpa_breakpoint || 1000) - 1000) / 10,
+    windows: windowsMeta,
+    quality: Float64Array.from(quality),
+    sampleRate: rate,
+    timeStart: t[0], timeEnd: t[t.length - 1]
+  };
+}
+
+function metadataForHeader(header) {
+  const metadata = { ...header };
+  for (const key of ['dynThrottle', 'craftName', 'fwType', 'version', 'date', 'rcRate', 'rcExpo', 'rcYawExpo', 'rcYawRate', 'rates', 'rollPID', 'pitchPID', 'yawPID', 'deadBand', 'yawDeadBand', 'minThrottle', 'maxThrottle', 'dTermSetPoint', 'vbatComp', 'gyro_lpf', 'gyro_lowpass_type', 'gyro_lowpass_hz', 'gyro_notch_hz', 'gyro_notch_cutoff', 'dterm_filter_type', 'dterm_lpf_hz', 'yaw_lpf_hz', 'dterm_notch_hz', 'dterm_notch_cutoff', 'debug_mode']) metadata[key] ||= '';
   return metadata;
 }
 
-async function decoder() {
-  decoderPromise ||= createBlackboxDecoder({ print: () => {}, printErr: msg => postMessage({ type: 'log', text: msg }) });
+function calculateAutomaticLimits(traces) {
+  const maxima = [0, 0, 0, 0];
+  for (const trace of traces) {
+    maxima[0] = Math.max(maxima[0], trace.noiseGyro.max + 1);
+    maxima[1] = Math.max(maxima[1], trace.noiseDebug.max + 1);
+    maxima[2] = Math.max(maxima[2], trace.noiseD.max + 1);
+  }
+  const ref = traces[0];
+  let maxMean = 0;
+  for (let i = 0; i < ref.meanGyroSpectrum.length; i++) {
+    const freq = ref.noiseGyro.frequencyEdges[i];
+    const clipped = Math.min(100, Math.max(100 - 1e-9, freq));
+    if (clipped > 100 - 1e-9) maxMean = Math.max(maxMean, ...traces.map(trace => trace.meanGyroSpectrum[i]));
+  }
+  maxima[0] = maxima[0] === 1 ? 100 : maxima[0];
+  maxima[1] = maxima[1] === 1 ? 100 : maxima[1];
+  maxima[2] = maxima[2] === 1 ? 100 : maxima[2];
+  return [[1, maxima[0]], [1, maxima[1]], [1, maxima[2]], [0, maxMean * 1.5]];
+}
+
+function summarizeSession(csvText, name, header) {
+  const csv = parseCsv(csvText), metadata = metadataForHeader(header);
+  const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i, axis));
+  const time = traces[0];
+  return {
+    name, metadata, duration: time.timeEnd - time.timeStart,
+    sampleRate: Math.round(time.sampleRate), rows: csv.rows.length,
+    traces, automaticLimits: calculateAutomaticLimits(traces)
+  };
+}
+
+let decoderPromise;
+function getDecoder() {
+  if (!decoderPromise) decoderPromise = createBlackboxDecoder({ print: () => {}, printErr: message => postMessage({ type: 'log', text: message }) });
   return decoderPromise;
 }
 
-async function analyze(file) {
+async function analyzeFile(file) {
   if (!/\.bbl$/i.test(file.name)) throw new Error('Потрібен файл із розширенням .BBL.');
-  postMessage({ type: 'progress', text: 'Завантажую decoder у браузер…' });
-  const module = await decoder();
-  postMessage({ type: 'progress', text: 'Читаю BBL і декодую польотні сесії…' });
+  postMessage({ type: 'progress', text: 'Завантажую WebAssembly decoder…' });
+  const module = await getDecoder();
+  postMessage({ type: 'progress', text: 'Декодую BBL у браузері…' });
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const metadata = extractMetadata(bytes);
-  const safeName = 'flight.BBL';
-  module.FS.writeFile(`/${safeName}`, bytes);
-  try { module.callMain([`/${safeName}`]); }
+  const headers = parseHeaderBlocks(bytes);
+  module.FS.writeFile('/flight.BBL', bytes);
+  try { module.callMain(['/flight.BBL']); }
   catch (error) { if (!(error?.name === 'ExitStatus' && error.status === 0)) throw error; }
-  const files = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name)).sort();
-  if (!files.length) throw new Error('Decoder не знайшов польотну сесію у BBL.');
-  postMessage({ type: 'progress', text: `Рахую графіки для ${files.length} сесій…` });
-  const sessions = files.map(name => {
-    const number = Number(/\.(\d+)\.csv$/i.exec(name)?.[1] || 1) - 1;
-    const sessionMetadata = Object.fromEntries(Object.entries(metadata).map(([key, values]) => [key, values[number] || values[0] || '']));
-    const csv = new TextDecoder().decode(module.FS.readFile(`/${name}`));
-    return summarize(parseCsv(csv), name.replace(/\.csv$/i, ''), sessionMetadata);
-  });
+  const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name)).sort();
+  if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому BBL.');
+  const sessions = [];
+  for (let i = 0; i < names.length; i++) {
+    postMessage({ type: 'progress', text: `Рахую звіти для сесії ${i + 1} з ${names.length}…` });
+    const headerIndex = Number(/\.(\d+)\.csv$/i.exec(names[i])?.[1] || 1) - 1;
+    const csvText = new TextDecoder().decode(module.FS.readFile(`/${names[i]}`));
+    sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}));
+  }
   for (const name of module.FS.readdir('/')) if (name.startsWith('flight.')) module.FS.unlink(`/${name}`);
   postMessage({ type: 'done', name: file.name, sessions });
 }
 
 onmessage = async event => {
-  try { await analyze(event.data.file); }
-  catch (error) { postMessage({ type: 'error', message: error?.message || 'Помилка декодування BBL.' }); }
+  try { await analyzeFile(event.data.file); }
+  catch (error) { postMessage({ type: 'error', message: error?.message || 'Помилка аналізу BBL.' }); }
 };

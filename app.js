@@ -4,19 +4,54 @@ const progress = document.querySelector('#progress');
 const errorBox = document.querySelector('#error');
 const results = document.querySelector('#results');
 const warning = document.querySelector('#decoder-warning');
+const RESPONSE_RANGE = [-1.5, 3.5];
+const AXIS_LABELS = ['Roll', 'Pitch', 'Yaw'];
 let sessions = [], sessionIndex = 0, axisIndex = 0;
 let activeWorker;
 let installPrompt;
+let currentView = 'response-view';
+let responseStyle = 'throttle';
+let noiseBounds = [[1, 10.1], [1, 100], [1, 100], [0, 4]];
 
 document.querySelector('#browse').addEventListener('click', e => { e.stopPropagation(); input.click(); });
 dropzone.addEventListener('click', () => input.click());
 dropzone.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') input.click(); });
-input.addEventListener('change', () => { if (input.files[0]) analyze(input.files[0]); });
+input.addEventListener('change', () => { if (input.files.length) analyze([...input.files]); });
 for (const event of ['dragenter', 'dragover']) dropzone.addEventListener(event, e => { e.preventDefault(); dropzone.classList.add('drag'); });
 for (const event of ['dragleave', 'drop']) dropzone.addEventListener(event, e => { e.preventDefault(); dropzone.classList.remove('drag'); });
-dropzone.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) analyze(f); });
-document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => { axisIndex = Number(tab.dataset.axis); document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tab)); render(); }));
+dropzone.addEventListener('drop', e => { if (e.dataTransfer.files.length) analyze([...e.dataTransfer.files]); });
+document.querySelectorAll('[data-axis]').forEach(tab => tab.addEventListener('click', () => {
+  axisIndex = Number(tab.dataset.axis);
+  document.querySelectorAll('[data-axis]').forEach(item => item.classList.toggle('active', item === tab));
+  render();
+}));
+document.querySelectorAll('[data-view]').forEach(tab => tab.addEventListener('click', () => {
+  currentView = tab.dataset.view;
+  document.querySelectorAll('[data-view]').forEach(item => item.classList.toggle('active', item === tab));
+  document.querySelectorAll('.report-view').forEach(view => view.classList.toggle('hidden', view.id !== currentView));
+  renderCharts();
+}));
+document.querySelectorAll('[data-response-style]').forEach(tab => tab.addEventListener('click', () => {
+  responseStyle = tab.dataset.responseStyle;
+  document.querySelectorAll('[data-response-style]').forEach(item => item.classList.toggle('active', item === tab));
+  document.querySelector('#response-throttle-chart').classList.toggle('hidden', responseStyle !== 'throttle');
+  document.querySelector('#response-time-chart').classList.toggle('hidden', responseStyle !== 'log-time');
+  renderResponse();
+}));
 document.querySelector('#session-select').addEventListener('change', e => { sessionIndex = Number(e.target.value); render(); });
+document.querySelectorAll('[data-bound]').forEach(input => input.addEventListener('change', () => {
+  const values = [...document.querySelectorAll('[data-bound]')].map(node => Number(node.value));
+  if (values.some(value => !Number.isFinite(value)) || [0, 1, 2].some(i => values[i * 2] <= 0 || values[i * 2] >= values[i * 2 + 1]) || values[6] >= values[7]) return;
+  noiseBounds = [[values[0], values[1]], [values[2], values[3]], [values[4], values[5]], [values[6], values[7]]];
+  renderNoise();
+}));
+document.querySelector('#auto-limits').addEventListener('click', () => {
+  const limits = sessions[sessionIndex].automaticLimits;
+  noiseBounds = limits.map(pair => pair.slice());
+  document.querySelectorAll('[data-bound]').forEach((node, i) => { node.value = noiseBounds[Math.floor(i / 2)][i % 2]; });
+  renderNoise();
+});
+document.querySelector('#export-report').addEventListener('click', exportCurrentReport);
 window.addEventListener('resize', () => { if (!results.classList.contains('hidden')) renderCharts(); });
 window.addEventListener('beforeinstallprompt', event => {
   event.preventDefault();
@@ -35,27 +70,45 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js', { scope: '/' }).catch(() => {}));
 }
 
-async function analyze(file) {
+async function analyze(files) {
+  if (!progress.classList.contains('hidden')) return;
   activeWorker?.terminate();
   errorBox.classList.add('hidden'); results.classList.add('hidden'); warning.classList.add('hidden'); progress.classList.remove('hidden');
-  document.querySelector('#progress-title').textContent = `Аналізую ${file.name}`;
-  document.querySelector('#progress-copy').textContent = 'Файл обробляється локально у браузері';
+  document.querySelector('#progress-title').textContent = files.length === 1 ? `Аналізую ${files[0].name}` : `Аналізую ${files.length} логів`;
+  const failures = [], analyzed = [];
   try {
-    const data = await new Promise((resolve, reject) => {
-      activeWorker = new Worker('/decoder-worker.js', { type: 'module' });
-      activeWorker.onmessage = event => {
-        const message = event.data;
-        if (message.type === 'progress') document.querySelector('#progress-copy').textContent = message.text;
-        if (message.type === 'done') resolve(message);
-        if (message.type === 'error') reject(new Error(message.message));
-      };
-      activeWorker.onerror = () => reject(new Error('Не вдалося завантажити WebAssembly decoder. Перевір наявність wasm/blackbox-decoder.js і .wasm.'));
-      activeWorker.postMessage({ file });
-    });
-    sessions = data.sessions; sessionIndex = 0;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      document.querySelector('#progress-copy').textContent = `Файл ${i + 1} з ${files.length}: обробка локально у браузері`;
+      try {
+        const data = await new Promise((resolve, reject) => {
+          activeWorker = new Worker('/decoder-worker.js', { type: 'module' });
+          activeWorker.onmessage = event => {
+            const message = event.data;
+            if (message.type === 'progress') document.querySelector('#progress-copy').textContent = `Файл ${i + 1} з ${files.length}: ${message.text}`;
+            if (message.type === 'done') resolve(message);
+            if (message.type === 'error') reject(new Error(message.message));
+          };
+          activeWorker.onerror = () => reject(new Error('Не вдалося завантажити WebAssembly decoder. Перевір наявність wasm/blackbox-decoder.js і .wasm.'));
+          activeWorker.postMessage({ file });
+        });
+        if (!Array.isArray(data.sessions)) {
+          const fields = Object.keys(data).join(', ') || 'none';
+          throw new Error(`Decoder завершив файл без списку сесій (отримані поля: ${fields}). Онови сторінку та спробуй ще раз.`);
+        }
+        analyzed.push(...data.sessions.map(session => ({ ...session, sourceName: file.name })));
+      } catch (error) {
+        failures.push(`${file.name}: ${error.message}`);
+        if (error.message.includes('WebAssembly decoder')) warning.classList.remove('hidden');
+      } finally {
+        activeWorker?.terminate(); activeWorker = undefined;
+      }
+    }
+    if (!analyzed.length) throw new Error(failures.join('\n') || 'Не вдалося знайти жодної сесії.');
+    sessions = analyzed; sessionIndex = 0;
     const select = document.querySelector('#session-select');
-    select.innerHTML = sessions.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`).join('');
-    document.querySelector('#report-name').textContent = data.name;
+    select.innerHTML = sessions.map((s, i) => `<option value="${i}">${escapeHtml(s.sourceName)} · ${escapeHtml(s.name)}</option>`).join('');
+    if (failures.length) { errorBox.textContent = failures.join('\n'); errorBox.classList.remove('hidden'); }
     results.classList.remove('hidden');
     render();
     results.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -69,30 +122,260 @@ async function analyze(file) {
 function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function render() {
   const s = sessions[sessionIndex];
-  document.querySelector('#stats').innerHTML = `<div class="stat"><span>Тривалість сесії</span><strong>${s.duration.toFixed(1)} <small>сек</small></strong></div><div class="stat"><span>Частота семплів</span><strong>${s.sampleRate.toLocaleString('uk-UA')} <small>Hz</small></strong></div><div class="stat"><span>Рядків даних</span><strong>${s.rows.toLocaleString('uk-UA')}</strong></div>`;
+  document.querySelector('#report-name').textContent = s.sourceName;
+  const tr = s.traces[axisIndex];
+  const averageQuality = tr.quality.length ? tr.quality.reduce((sum, value) => sum + value, 0) / tr.quality.length : 0;
+  document.querySelector('#stats').innerHTML = `<div class="stat"><span>Тривалість сесії</span><strong>${s.duration.toFixed(1)} <small>сек</small></strong></div><div class="stat"><span>Частота семплів</span><strong>${s.sampleRate.toLocaleString('uk-UA')} <small>Hz</small></strong></div><div class="stat"><span>Рядків даних</span><strong>${s.rows.toLocaleString('uk-UA')}</strong></div><div class="stat"><span>Вікон response</span><strong>${tr.windows.total} <small>усього</small></strong></div><div class="stat"><span>Придатні вікна</span><strong>${tr.windows.eligible} <small>input &gt; 20°/s</small></strong></div><div class="stat"><span>Low / high windows</span><strong>${tr.windows.low} / ${tr.windows.high}</strong></div><div class="stat"><span>Середня вага якості</span><strong>${(averageQuality * 100).toFixed(0)}<small>%</small></strong></div><div class="stat"><span>P gain</span><strong>${tr.p || '—'}</strong></div>`;
+  const meta = s.metadata;
+  const details = [
+    ['Firmware', `${meta.fwType} ${meta.version}`], ['Firmware date', meta.date], ['Craft', meta.craftName], ['PID roll / pitch / yaw', `${meta.rollPID} / ${meta.pitchPID} / ${meta.yawPID}`],
+    ['RC rate / expo', `${meta.rcRate} / ${meta.rcExpo}`], ['Yaw rate / expo', `${meta.rcYawRate} / ${meta.rcYawExpo}`],
+    ['Rates', meta.rates], ['Deadband / yaw', `${meta.deadBand} / ${meta.yawDeadBand}`], ['Throttle min / TPA / max', `${meta.minThrottle} / ${meta.tpa_breakpoint} / ${meta.maxThrottle}`],
+    ['Dynamic throttle PID', meta.dynThrottle], ['D setpoint weight', meta.dTermSetPoint], ['VBAT compensation', meta.vbatComp],
+    ['Gyro LPF', `${meta.gyro_lpf} ${meta.gyro_lowpass_type} @ ${meta.gyro_lowpass_hz} Hz`], ['Gyro notch', `${meta.gyro_notch_hz} / ${meta.gyro_notch_cutoff}`],
+    ['D LPF / notch', `${meta.dterm_filter_type} @ ${meta.dterm_lpf_hz} Hz / ${meta.dterm_notch_hz} / ${meta.dterm_notch_cutoff}`], ['Yaw LPF', `${meta.yaw_lpf_hz} Hz`], ['Debug mode', meta.debug_mode]
+  ];
+  document.querySelector('#metadata-grid').innerHTML = details.map(([label, value]) => `<div class="metadata-item"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value || '—')}</strong></div>`).join('');
+  document.querySelectorAll('[data-bound]').forEach((node, i) => { node.value = noiseBounds[Math.floor(i / 2)][i % 2]; });
   renderCharts();
 }
 function drawChart(canvas, series, opts = {}) {
   const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   canvas.width = Math.max(1, rect.width * dpr); canvas.height = Math.max(1, rect.height * dpr);
   const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
-  const w = rect.width, h = rect.height, m = { l: 48, r: 13, t: 10, b: 27 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const w = rect.width, h = rect.height, m = { l: 48, r: opts.rightMargin ?? 13, t: 10, b: 27 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
   const allX = series.flatMap(s => s.points.map(p => p[0])).filter(Number.isFinite);
   const allY = series.flatMap(s => s.points.map(p => p[1])).filter(Number.isFinite);
   if (!allX.length) { ctx.fillStyle = '#819087'; ctx.font = '12px sans-serif'; ctx.fillText(opts.empty || 'Недостатньо сигналу для розрахунку', m.l, h / 2); return; }
   const x0 = opts.xDomain?.[0] ?? Math.min(...allX), x1 = opts.xDomain?.[1] ?? Math.max(...allX);
   let y0 = opts.yDomain?.[0] ?? Math.min(...allY), y1 = opts.yDomain?.[1] ?? Math.max(...allY);
   if (y0 === y1) { y0 -= 1; y1 += 1; } const pad = (y1 - y0) * .06; if (!opts.yDomain) { y0 -= pad; y1 += pad; }
-  const X = x => m.l + (x - x0) / ((x1 - x0) || 1) * pw, Y = y => m.t + (y1 - y) / (y1 - y0) * ph;
+  const X = x => m.l + (x - x0) / ((x1 - x0) || 1) * (w - m.l - m.r), Y = y => m.t + (y1 - y) / (y1 - y0) * ph;
   ctx.font = '10px DM Mono, monospace'; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) { const y = m.t + ph * i / 4, val = y1 - (y1 - y0) * i / 4; ctx.strokeStyle = '#29342d'; ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(w - m.r, y); ctx.stroke(); ctx.fillStyle = '#7c8980'; ctx.textAlign = 'right'; ctx.fillText(opts.formatY ? opts.formatY(val) : val.toFixed(0), m.l - 8, y + 3); }
   for (let i = 0; i <= 4; i++) { const x = m.l + pw * i / 4, val = x0 + (x1 - x0) * i / 4; ctx.strokeStyle = '#222d26'; ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke(); ctx.fillStyle = '#7c8980'; ctx.textAlign = 'center'; ctx.fillText(opts.formatX ? opts.formatX(val) : `${val.toFixed(0)}s`, x, h - 7); }
-  for (const line of series) { ctx.beginPath(); ctx.strokeStyle = line.color; ctx.lineWidth = line.width || 1.5; let begun = false; for (const [x, y] of line.points) { if (!Number.isFinite(x) || !Number.isFinite(y)) continue; if (!begun) { ctx.moveTo(X(x), Y(y)); begun = true; } else ctx.lineTo(X(x), Y(y)); } ctx.stroke(); }
+  for (const y of opts.hlines || []) { if (y < y0 || y > y1) continue; ctx.strokeStyle = '#df7770'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(m.l, Y(y)); ctx.lineTo(w - m.r, Y(y)); ctx.stroke(); ctx.setLineDash([]); }
+  for (const line of series) {
+    if (line.fillColor && line.points.length) {
+      ctx.beginPath(); ctx.moveTo(X(line.points[0][0]), Y(line.fillTo ?? 0));
+      for (const [x, y] of line.points) if (Number.isFinite(x) && Number.isFinite(y)) ctx.lineTo(X(x), Y(y));
+      ctx.lineTo(X(line.points.at(-1)[0]), Y(line.fillTo ?? 0)); ctx.closePath(); ctx.fillStyle = line.fillColor; ctx.fill();
+    }
+    ctx.beginPath(); ctx.strokeStyle = line.color; ctx.lineWidth = line.width || 1.5; let begun = false;
+    for (const [x, y] of line.points) { if (!Number.isFinite(x) || !Number.isFinite(y)) continue; if (!begun) { ctx.moveTo(X(x), Y(y)); begun = true; } else ctx.lineTo(X(x), Y(y)); }
+    ctx.stroke();
+  }
 }
 function renderCharts() {
+  if (currentView === 'noise-view') renderNoise(); else renderResponse();
+}
+
+function renderResponse() {
   const s = sessions[sessionIndex], tr = s.traces[axisIndex];
-  drawChart(document.querySelector('#response-chart'), [{ points: tr.response || [], color: '#6ac582', width: 2 }], { xDomain: [0, .5], yDomain: [0, 1.2], formatX: x => `${Math.round(x * 1000)}ms`, formatY: y => y.toFixed(1), empty: 'Замало збудження в цьому логу для надійної оцінки' });
-  drawChart(document.querySelector('#trace-chart'), [{ points: tr.samples.map(p => [p[0], p[1]]), color: '#6ac582' }, { points: tr.samples.map(p => [p[0], p[2]]), color: '#7aa7ef' }], { formatX: x => `${x.toFixed(0)}s` });
-  drawChart(document.querySelector('#throttle-chart'), [{ points: s.throttle, color: '#e9bc71' }], { yDomain: [0, 100], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
+  drawChart(document.querySelector('#trace-chart'), [{ points: tr.samples.map(p => [p[0], p[1]]), color: '#6ac582' }, { points: tr.samples.map(p => [p[0], p[2]]), color: '#7aa7ef' }], { yDomain: [-tr.traceLimit * 1.1, tr.traceLimit * 1.1], formatX: x => `${x.toFixed(0)}s` });
+  drawChart(document.querySelector('#throttle-chart'), [{ points: tr.samples.map(p => [p[0], p[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
+  if (responseStyle === 'throttle') drawHeatmap(document.querySelector('#response-throttle-chart'), tr.throttleResponse.values, tr.throttleResponse.rows, tr.throttleResponse.columns, tr.throttleResponse.throttleEdges, tr.throttleResponse.time, { yMax: 0.5, valueMin: 0, valueMax: 2, xMin: 0, xMax: 100, xFormat: value => `${value.toFixed(0)}%`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
+  else drawHeatmap(document.querySelector('#response-time-chart'), tr.responseByTime, tr.responseTime.length, tr.avgWindowTime.length, tr.avgWindowTime, tr.responseTime, { yMin: 0, yMax: 0.5, valueMin: 0, valueMax: 2, xMin: tr.avgWindowTime[0] || 0, xMax: tr.avgWindowTime.at(-1) || 1, xFormat: value => `${value.toFixed(1)}s`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
+  drawResponseDensity(document.querySelector('#response-chart'), tr);
+}
+
+function palette(value) {
+  const stops = [[39, 52, 119], [34, 144, 140], [82, 197, 105], [253, 231, 37]];
+  const t = Math.max(0, Math.min(0.999999, value)) * (stops.length - 1);
+  const a = Math.floor(t), f = t - a;
+  return stops[a].map((channel, i) => Math.round(channel + (stops[a + 1][i] - channel) * f));
+}
+
+function drawHeatmap(canvas, data, rows, columns, xEdges, yEdges, options = {}) {
+  const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const w = rect.width, h = rect.height, W = Math.max(1, Math.round(w * dpr)), H = Math.max(1, Math.round(h * dpr));
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  if (!rows || !columns || !data.length) { ctx.fillStyle = '#819087'; ctx.font = '12px sans-serif'; ctx.fillText(options.empty || 'Недостатньо даних для графіка', 12, Math.max(20, h / 2)); return; }
+  const m = { l: 48, r: 13, t: 10, b: 30 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const yMin = options.yMin ?? yEdges[0], yMax = options.yMax ?? yEdges[yEdges.length - 1];
+  const image = ctx.createImageData(W, H);
+  for (let py = 0; py < H; py++) {
+    const cy = py / dpr;
+    if (cy < m.t || cy >= m.t + ph) continue;
+    const normalizedY = 1 - (cy - m.t) / ph;
+    const yValue = yMin + normalizedY * (yMax - yMin);
+    let row = Math.floor((yValue - yEdges[0]) / (yEdges[yEdges.length - 1] - yEdges[0]) * rows);
+    row = Math.max(0, Math.min(rows - 1, row));
+    for (let px = 0; px < W; px++) {
+      const cx = px / dpr;
+      if (cx < m.l || cx >= m.l + pw) continue;
+      const col = Math.max(0, Math.min(columns - 1, Math.floor((cx - m.l) / pw * columns)));
+      const value = data[row * columns + col];
+      let intensity;
+      if (options.log) intensity = (Math.log(Math.max(1e-9, value + 1)) - Math.log(Math.max(1e-9, options.valueMin))) / (Math.log(Math.max(1e-9, options.valueMax)) - Math.log(Math.max(1e-9, options.valueMin)));
+      else intensity = (value - options.valueMin) / (options.valueMax - options.valueMin || 1);
+      const color = palette(Math.max(0, Math.min(1, intensity)));
+      const at = (py * W + px) * 4;
+      image.data[at] = color[0]; image.data[at + 1] = color[1]; image.data[at + 2] = color[2]; image.data[at + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  ctx.font = '10px DM Mono, monospace';
+  for (let i = 0; i <= 4; i++) {
+    const y = m.t + ph * i / 4, value = yMax - (yMax - yMin) * i / 4;
+    ctx.strokeStyle = '#26332b'; ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(w - m.r, y); ctx.stroke();
+    ctx.fillStyle = '#87948a'; ctx.textAlign = 'right'; ctx.fillText(options.yFormat ? options.yFormat(value) : (value >= 100 ? value.toFixed(0) : value.toFixed(2)), m.l - 7, y + 3);
+    const x = m.l + pw * i / 4, xValue = (options.xMin ?? xEdges[0]) + ((options.xMax ?? xEdges[xEdges.length - 1]) - (options.xMin ?? xEdges[0])) * i / 4;
+    ctx.strokeStyle = '#26332b'; ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke();
+    ctx.fillStyle = '#87948a'; ctx.textAlign = 'center'; ctx.fillText(options.xFormat ? options.xFormat(xValue) : `${xValue.toFixed(0)}%`, x, h - 8);
+  }
+  ctx.fillStyle = '#8b988f'; ctx.textAlign = 'center'; ctx.fillText(options.yLabel || '', 12, m.t + ph / 2);
+  if (options.empty) { ctx.fillStyle = '#d0b980'; ctx.textAlign = 'center'; ctx.fillText(options.empty, m.l + pw / 2, m.t + ph / 2); }
+}
+
+function drawResponseDensity(canvas, trace) {
+  const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const w = rect.width, h = rect.height, W = Math.max(1, Math.round(w * dpr)), H = Math.max(1, Math.round(h * dpr));
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  const m = { l: 48, r: 13, t: 10, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  ctx.fillStyle = '#151c18'; ctx.fillRect(m.l, m.t, pw, ph);
+  // Blend the low and high input density layers before writing the raster to canvas.
+  const image = ctx.createImageData(W, H);
+  for (let py = Math.floor(m.t * dpr); py < Math.ceil((m.t + ph) * dpr); py++) {
+    const y = py / dpr, value = 2 - (y - m.t) / ph * 2;
+    if (value < RESPONSE_RANGE[0] || value > RESPONSE_RANGE[1]) continue;
+    const row = Math.max(0, Math.min(trace.lowResponse.densityRows - 1, Math.floor((value - RESPONSE_RANGE[0]) / (RESPONSE_RANGE[1] - RESPONSE_RANGE[0]) * trace.lowResponse.densityRows)));
+    for (let px = Math.floor(m.l * dpr); px < Math.ceil((m.l + pw) * dpr); px++) {
+      const x = px / dpr, lowCol = Math.max(0, Math.min(trace.lowResponse.densityColumns - 1, Math.floor((x - m.l) / pw * trace.lowResponse.densityColumns)));
+      const lowAlpha = Math.min(0.5, trace.lowResponse.density[row * trace.lowResponse.densityColumns + lowCol] * 0.5);
+      const highAlpha = trace.highResponse ? Math.min(0.5, trace.highResponse.density[row * trace.highResponse.densityColumns + lowCol] * 0.5) : 0;
+      const a = highAlpha + lowAlpha * (1 - highAlpha);
+      if (!a) continue;
+      const colors = [[86, 145, 222], [235, 160, 65]];
+      const r = (colors[1][0] * highAlpha + colors[0][0] * lowAlpha * (1 - highAlpha)) / a;
+      const g = (colors[1][1] * highAlpha + colors[0][1] * lowAlpha * (1 - highAlpha)) / a;
+      const b = (colors[1][2] * highAlpha + colors[0][2] * lowAlpha * (1 - highAlpha)) / a;
+      const at = (py * W + px) * 4;
+      image.data[at] = r; image.data[at + 1] = g; image.data[at + 2] = b; image.data[at + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  ctx.font = '10px DM Mono, monospace';
+  const X = value => m.l + value / 0.5 * pw, Y = value => m.t + (2 - value) / 2 * ph;
+  for (let i = 0; i <= 4; i++) {
+    const y = m.t + ph * i / 4, val = 2 - i * 0.5;
+    ctx.strokeStyle = '#29342d'; ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(w - m.r, y); ctx.stroke();
+    ctx.fillStyle = '#7c8980'; ctx.textAlign = 'right'; ctx.fillText(val.toFixed(1), m.l - 8, y + 3);
+    const x = m.l + pw * i / 4;
+    ctx.strokeStyle = '#222d26'; ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke();
+    ctx.fillStyle = '#7c8980'; ctx.textAlign = 'center'; ctx.fillText(`${Math.round(i * 125)}ms`, x, h - 7);
+  }
+  for (const [response, color] of [[trace.lowResponse, '#7aa7ef'], [trace.highResponse, '#e9bc71']]) {
+    if (!response) continue;
+    ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2;
+    let started = false;
+    for (let i = 0; i < response.average.length; i++) {
+      const x = X(trace.responseTime[i]), y = Y(response.average[i]);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+
+function renderNoise() {
+  const session = sessions[sessionIndex], tr = session.traces[axisIndex];
+  const configs = [
+    ['noise-gyro-chart', tr.noiseGyro, noiseBounds[0], 'No gyro trace found'],
+    ['noise-debug-chart', tr.noiseDebug, noiseBounds[1], `No debug trace. Set debug_mode to NOTCH or GYRO (${sessions[sessionIndex].metadata.debug_mode || 'not recorded'})`],
+    ['noise-d-chart', tr.noiseD, noiseBounds[2], 'No D-term trace found']
+  ];
+  for (const [id, plot, bounds, empty] of configs) drawHeatmap(document.querySelector(`#${id}`), plot.smooth, plot.rows, plot.columns, plot.throttleEdges, plot.frequencyEdges, { yMin: 0, yMax: Math.min(1000, plot.frequencyEdges.at(-1)), valueMin: bounds[0], valueMax: bounds[1], log: true, yFormat: value => `${Math.round(value)}`, yLabel: 'frequency (Hz)', empty: plot.histSum ? '' : empty });
+  drawChart(document.querySelector('#noise-throttle-chart'), [{ points: tr.samples.map(point => [point[0], point[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: value => `${value.toFixed(0)}s`, formatY: value => `${Math.round(value)}` });
+  drawFilterChart(document.querySelector('#filter-chart'), tr, noiseBounds[3]);
+  drawThrottleHistogram(document.querySelector('#throttle-hist-chart'), tr);
+}
+
+function drawFilterChart(canvas, trace, bounds) {
+  const spectrum = trace.meanGyroSpectrum;
+  const points = spectrum.map((value, i) => [trace.noiseGyro.frequencyEdges[i], value]);
+  drawChart(canvas, [{ points, color: '#7aa7ef', width: 1.6 }], { yDomain: bounds, rightMargin: 35, formatX: x => `${x.toFixed(0)}Hz`, formatY: y => y.toFixed(1) });
+  const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, ctx = canvas.getContext('2d');
+  const m = { l: 48, r: 35, t: 10, b: 27 }, pw = rect.width - m.l - m.r, ph = rect.height - m.t - m.b;
+  const freqMax = trace.noiseGyro.frequencyEdges.at(-2);
+  ctx.strokeStyle = '#e9bc71'; ctx.lineWidth = 1.7; ctx.beginPath();
+  let begun = false;
+  for (let i = 0; i < trace.filterTransmission.length; i++) {
+    const value = trace.filterTransmission[i];
+    if (!Number.isFinite(value)) { begun = false; continue; }
+    const x = m.l + trace.noiseGyro.frequencyEdges[i] / freqMax * pw;
+    const y = m.t + (100 - Math.max(0, Math.min(100, value * 100))) / 100 * ph;
+    if (!begun) { ctx.moveTo(x, y); begun = true; } else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.font = '10px DM Mono, monospace'; ctx.fillStyle = '#7c8980'; ctx.textAlign = 'left';
+  for (let i = 0; i <= 4; i++) ctx.fillText(`${100 - 25 * i}%`, rect.width - m.r + 3, m.t + ph * i / 4 + 3);
+  ctx.fillStyle = '#7aa7ef'; ctx.fillRect(m.l + 5, m.t + 4, 8, 2); ctx.fillStyle = '#89968d'; ctx.fillText('gyro noise', m.l + 17, m.t + 8);
+  ctx.fillStyle = '#e9bc71'; ctx.fillRect(m.l + 86, m.t + 4, 8, 2); ctx.fillStyle = '#89968d'; ctx.fillText('transmission', m.l + 98, m.t + 8);
+}
+
+function drawThrottleHistogram(canvas, trace) {
+  const values = Array.from(trace.throttleHistogram, value => value * 100);
+  const max = Math.max(1, ...values) * 1.1;
+  const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * dpr); canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  const w = rect.width, h = rect.height, m = { l: 48, r: 13, t: 12, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  for (let i = 0; i <= 4; i++) {
+    const y = m.t + ph * i / 4;
+    ctx.strokeStyle = '#29342d'; ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(w - m.r, y); ctx.stroke();
+    ctx.fillStyle = '#7c8980'; ctx.textAlign = 'right'; ctx.font = '10px DM Mono, monospace'; ctx.fillText((max * (1 - i / 4)).toFixed(1), m.l - 7, y + 3);
+  }
+  const barW = pw / values.length;
+  for (let i = 0; i < values.length; i++) {
+    const bh = values[i] / max * ph;
+    ctx.fillStyle = '#e9bc7180'; ctx.fillRect(m.l + i * barW, m.t + ph - bh, Math.max(1, barW - 0.5), bh);
+  }
+  const x = m.l + trace.tpaPercent / 100 * pw;
+  ctx.strokeStyle = '#df7770'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke(); ctx.setLineDash([]);
+  for (let i = 0; i <= 4; i++) { ctx.fillStyle = '#7c8980'; ctx.textAlign = 'center'; ctx.fillText(`${i * 25}%`, m.l + pw * i / 4, h - 7); }
+}
+
+function exportCurrentReport() {
+  const section = document.querySelector(`#${currentView}`);
+  const originalAxis = axisIndex, reports = [];
+  for (let axis = 0; axis < 3; axis++) {
+    axisIndex = axis;
+    renderCharts();
+    const charts = [...section.querySelectorAll('canvas')].filter(canvas => canvas.getBoundingClientRect().width > 0 && canvas.getBoundingClientRect().height > 0);
+    const snapshots = charts.map(chart => {
+      const copy = document.createElement('canvas'); copy.width = chart.width; copy.height = chart.height;
+      copy.getContext('2d').drawImage(chart, 0, 0); return copy;
+    });
+    reports.push({ axis, charts: snapshots });
+  }
+  axisIndex = originalAxis;
+  document.querySelectorAll('[data-axis]').forEach(item => item.classList.toggle('active', Number(item.dataset.axis) === axisIndex));
+  render();
+  const width = Math.max(...reports.flatMap(report => report.charts.map(canvas => canvas.width)));
+  const metadata = [...document.querySelectorAll('#metadata-grid .metadata-item')].map(item => [item.querySelector('span').textContent, item.querySelector('strong').textContent]);
+  const metadataRows = Math.ceil(metadata.length / 2);
+  const height = reports.reduce((sum, report) => sum + 44 + report.charts.reduce((inner, canvas) => inner + canvas.height + 20, 0), 70) + 42 + metadataRows * 22;
+  const output = document.createElement('canvas'); output.width = width; output.height = height;
+  const ctx = output.getContext('2d'); ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#e8eee9'; ctx.font = 'bold 26px sans-serif'; ctx.fillText(`${sessions[sessionIndex].sourceName} · ${sessions[sessionIndex].name} · ${currentView === 'noise-view' ? 'noise' : 'response'}`, 24, 42);
+  let top = 70;
+  for (const report of reports) {
+    ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(AXIS_LABELS[report.axis], 24, top + 22); top += 40;
+    for (const chart of report.charts) { ctx.drawImage(chart, 0, top); top += chart.height + 20; }
+  }
+  ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText('Blackbox header', 24, top + 22); top += 42;
+  ctx.font = '12px sans-serif';
+  metadata.forEach(([label, value], i) => {
+    const column = i < metadataRows ? 0 : 1, row = i < metadataRows ? i : i - metadataRows;
+    const x = 24 + column * (width / 2), y = top + row * 22;
+    ctx.fillStyle = '#89968d'; ctx.fillText(`${label}:`, x, y);
+    ctx.fillStyle = '#e8eee9'; ctx.fillText(value, x + 150, y, width / 2 - 180);
+  });
+  const link = document.createElement('a');
+  const fileBase = `${sessions[sessionIndex].sourceName}_${currentView === 'noise-view' ? 'noise' : 'response'}`.replace(/[\\/:*?"<>|]/g, '_');
+  link.download = `${fileBase}.png`;
+  link.href = output.toDataURL('image/png'); link.click();
 }
 
