@@ -225,7 +225,13 @@ function drawHeatmap(canvas, data, rows, columns, xEdges, yEdges, options = {}) 
     ctx.strokeStyle = '#26332b'; ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke();
     ctx.fillStyle = '#87948a'; ctx.textAlign = 'center'; ctx.fillText(options.xFormat ? options.xFormat(xValue) : `${xValue.toFixed(0)}%`, x, h - 8);
   }
-  ctx.fillStyle = '#8b988f'; ctx.textAlign = 'center'; ctx.fillText(options.yLabel || '', 12, m.t + ph / 2);
+  if (options.yLabel) {
+    ctx.save();
+    ctx.fillStyle = '#8b988f'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.translate(13, m.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText(options.yLabel, 0, 0);
+    ctx.restore();
+  }
   if (options.empty) { ctx.fillStyle = '#d0b980'; ctx.textAlign = 'center'; ctx.fillText(options.empty, m.l + pw / 2, m.t + ph / 2); }
 }
 
