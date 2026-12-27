@@ -1,47 +1,38 @@
-# PID Analyzer Web
+# PID Analyzer
 
-Локальний web app для аналізу Betaflight `.BBL` логів. Користувач вибирає BBL файл або перетягує його на сторінку; сервер локально запускає `blackbox_decode`, а інтерфейс показує кожну знайдену польотну сесію, step response для roll/pitch/yaw, PID loop input разом із gyro та throttle.
+Статичний браузерний web app для Betaflight `.BBL` логів. BBL декодується на пристрої користувача через `blackbox_decode`, зібраний у WebAssembly. Файл не надсилається на backend; Node.js сервер для роботи застосунку не потрібен.
+
+## Збірка decoder’а
+
+Потрібні Git та Emscripten SDK. Скрипт спершу шукає `emcc` у `PATH`, потім перевіряє стандартні шляхи, зокрема `../emsdk/emsdk_env.sh` відносно папки проєкту. Якщо SDK встановлений в іншому місці, активуй його в поточному терміналі й запусти збірку:
+
+```sh
+source /шлях/до/emsdk/emsdk_env.sh
+./build-decoder-wasm.sh
+```
+
+Скрипт завантажить зафіксований revision офіційного [Betaflight blackbox-tools](https://github.com/betaflight/blackbox-tools/tree/113c9c91af89ee801345af5a2828280b81bd123d) у `.build/` і збере `wasm/blackbox-decoder.mjs` та `wasm/blackbox-decoder.wasm`. Ліцензія decoder’а лежить у `licenses/BLACKBOX-TOOLS-GPL-3.0.txt`.
 
 ## Запуск
 
-Потрібен Node.js 16 або новіший. З кореня проєкту:
+Опублікуй файли проєкту в корені окремого HTTPS піддомену, наприклад `https://pid.example.com/`. Застосунок використовує абсолютні шляхи від `/`, тому піддомен має віддавати `index.html` з кореня. Static hosting має віддавати `.wasm` з MIME type `application/wasm`. Node backend не потрібен.
 
-```sh
-npm start
-```
+Додано PWA manifest, іконки та service worker: інтерфейс можна встановити з браузера, а shell і decoder кешуються для наступного офлайн запуску. Перший візит потребує мережі; після успішного кешування застосунок може стартувати офлайн. BBL обробляється локально в браузері.
 
-Відкрий `http://127.0.0.1:4173`. Сервер слухає тільки loopback-інтерфейс; завантажені BBL і тимчасові CSV видаляються після аналізу.
+## Що показує
 
-## Decoder
+- окремі польотні сесії з одного BBL;
+- step response для roll, pitch і yaw;
+- PID loop input разом із gyro;
+- throttle trace, частоту семплів і тривалість.
 
-Поклади `blackbox_decode` у `bin/` (на Windows — `bin/blackbox_decode.exe`). Скрипти збірки завантажують офіційний upstream `betaflight/blackbox-tools`, збирають тільки decoder та копіюють його у `bin/`:
+Вітер, зовнішні рухи, слабке збудження осі та високий throttle можуть впливати на оцінку step response.
 
-- Ubuntu: `./build-decoder-linux.sh` (потрібні `git`, `make`, `gcc`)
-- Windows: `powershell -ExecutionPolicy Bypass -File .\build-decoder-windows.ps1` (потрібні Git і Visual Studio Build Tools із MSBuild/C++ workload)
+## Структура
 
-Якщо decoder лежить в іншому місці, задай змінну `BLACKBOX_DECODE` перед запуском. Наприклад, у PowerShell:
-
-```powershell
-$env:BLACKBOX_DECODE = 'D:\tools\blackbox_decode.exe'
-npm start
-```
-
-або в Ubuntu:
-
-```sh
-BLACKBOX_DECODE=/opt/blackbox-tools/blackbox_decode npm start
-```
-
-## Як рахується відгук
-
-Для кожної осі PID Analyzer відновлює loop input за gyro, P-term і P gain із BBL header. Далі оцінює transfer function через усереднення спектрів сегментів, Wiener regularization і low-pass 25 Hz, після чого інтегрує імпульсну відповідь у step response. На графіку відгук нормалізований до свого піка. Вітер, зовнішні рухи, слабке збудження осі та високий throttle можуть знизити якість оцінки.
-
-## Decoder license
-
-`blackbox-tools` ліцензований за GPLv3. Скрипти збірки отримують вихідний код з [офіційного Betaflight repository](https://github.com/betaflight/blackbox-tools).
-
-## Структура проєкту
-
-- `server.js`, `app.js`, `index.html`, `styles.css` — web app
-- `build-decoder-*.sh` / `build-decoder-*.ps1` — збірка decoder’а для Ubuntu та Windows
-- `old/` — попередня Python версія, її README та requirements, приклади BBL/BFL і зображення
+- `index.html`, `styles.css`, `app.js` — UI та графіки
+- `decoder-worker.js` — browser worker: запуск WebAssembly decoder’а й аналіз даних
+- `build-decoder-wasm.sh` — збірка decoder’а для браузера
+- `manifest.webmanifest`, `service-worker.js`, `icons/` — встановлення та offline cache PWA
+- `licenses/` — ліцензія bundled WebAssembly decoder’а
+- `old/` — попередня Python версія та її матеріали

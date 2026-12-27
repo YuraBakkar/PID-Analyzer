@@ -5,6 +5,8 @@ const errorBox = document.querySelector('#error');
 const results = document.querySelector('#results');
 const warning = document.querySelector('#decoder-warning');
 let sessions = [], sessionIndex = 0, axisIndex = 0;
+let activeWorker;
+let installPrompt;
 
 document.querySelector('#browse').addEventListener('click', e => { e.stopPropagation(); input.click(); });
 dropzone.addEventListener('click', () => input.click());
@@ -16,23 +18,53 @@ dropzone.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (
 document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => { axisIndex = Number(tab.dataset.axis); document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tab)); render(); }));
 document.querySelector('#session-select').addEventListener('change', e => { sessionIndex = Number(e.target.value); render(); });
 window.addEventListener('resize', () => { if (!results.classList.contains('hidden')) renderCharts(); });
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installPrompt = event;
+  document.querySelector('#install-app').classList.remove('hidden');
+});
+document.querySelector('#install-app').addEventListener('click', async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = undefined;
+  document.querySelector('#install-app').classList.add('hidden');
+});
+window.addEventListener('appinstalled', () => document.querySelector('#install-app').classList.add('hidden'));
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js', { scope: '/' }).catch(() => {}));
+}
 
 async function analyze(file) {
+  activeWorker?.terminate();
   errorBox.classList.add('hidden'); results.classList.add('hidden'); warning.classList.add('hidden'); progress.classList.remove('hidden');
   document.querySelector('#progress-title').textContent = `Аналізую ${file.name}`;
+  document.querySelector('#progress-copy').textContent = 'Файл обробляється локально у браузері';
   try {
-    const response = await fetch('/api/analyze', { method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) } });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Не вдалося прочитати лог.');
+    const data = await new Promise((resolve, reject) => {
+      activeWorker = new Worker('/decoder-worker.js', { type: 'module' });
+      activeWorker.onmessage = event => {
+        const message = event.data;
+        if (message.type === 'progress') document.querySelector('#progress-copy').textContent = message.text;
+        if (message.type === 'done') resolve(message);
+        if (message.type === 'error') reject(new Error(message.message));
+      };
+      activeWorker.onerror = () => reject(new Error('Не вдалося завантажити WebAssembly decoder. Перевір наявність wasm/blackbox-decoder.mjs і .wasm.'));
+      activeWorker.postMessage({ file });
+    });
     sessions = data.sessions; sessionIndex = 0;
     const select = document.querySelector('#session-select');
     select.innerHTML = sessions.map((s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`).join('');
-    document.querySelector('#report-name').textContent = file.name;
+    document.querySelector('#report-name').textContent = data.name;
     results.classList.remove('hidden');
     render();
     results.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  } catch (err) { errorBox.textContent = err.message; errorBox.classList.remove('hidden'); }
-  finally { progress.classList.add('hidden'); input.value = ''; }
+  } catch (err) {
+    errorBox.textContent = err.message;
+    errorBox.classList.remove('hidden');
+    if (err.message.includes('WebAssembly decoder')) warning.classList.remove('hidden');
+  }
+  finally { activeWorker?.terminate(); activeWorker = undefined; progress.classList.add('hidden'); input.value = ''; }
 }
 function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function render() {
@@ -64,4 +96,3 @@ function renderCharts() {
   drawChart(document.querySelector('#throttle-chart'), [{ points: s.throttle, color: '#e9bc71' }], { yDomain: [0, 100], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
 }
 
-fetch('/api/status').then(r => r.json()).then(s => { if (!s.decoder) warning.classList.remove('hidden'); }).catch(() => {});
