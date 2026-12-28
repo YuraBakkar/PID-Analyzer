@@ -1,3 +1,4 @@
+import { inspectClock, diagnose, motorCoverage } from '/diagnostics.js';
 import { isInav, describeInav, inavRecommendations } from '/inav.js';
 import { decodeArduPilot, imuWindows, pidChannels, recommendations } from '/ardupilot.js';
 import { filterRecommendations } from '/filters.js';
@@ -332,6 +333,9 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, t
   const throttleCounts = new Float64Array(101);
   const hist = new Float64Array(frequencyCount * 101);
   const maxFreq = 1 / (2 * (time[1] - time[0]));
+  const highStart = Math.ceil(100 * fftLength / (2*maxFreq));
+  const highEnd = Math.min(fftLength/2, Math.floor(1000 * fftLength / (2*maxFreq)));
+  let totalPower = 0, highPower = 0;
   for (const [i, { start }] of active.entries()) {
     onWindow(i / active.length);
     const real = new Float64Array(fftLength), imag = new Float64Array(fftLength);
@@ -346,7 +350,13 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, t
     if (throttleBin < 0) continue;
     const scale = 1 / Math.sqrt(fftLength);
     for (let k = 0; k <= fftLength / 2; k++) {
-      hist[k * 101 + throttleBin] += Math.hypot(freqReal[k], freqImag[k]) * scale;
+      const magnitude = Math.hypot(freqReal[k], freqImag[k]) * scale;
+      hist[k * 101 + throttleBin] += magnitude;
+      if (k > 0) {
+        const power = magnitude * magnitude * (k === fftLength/2 ? 1 : 2);
+        totalPower += power;
+        if (k >= highStart && k <= highEnd) highPower += power;
+      }
     }
   }
   const normalized = new Float64Array(hist.length);
@@ -377,7 +387,8 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, t
   for (const value of hist) histSum += value;
   // Tabs opened before the PWA update still read frequencyEdges.
   const frequencyEdges = Float64Array.from({ length: frequencyCount + 1 }, (_, i) => i * maxFreq / frequencyCount);
-  return { analysis, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
+  const highShare = highEnd > highStart && totalPower > 0 ? 100*highPower/totalPower : null;
+  return { analysis, highShare, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
 }
 
 // Both spectra sum FFT magnitudes over identical windows. Compare only
@@ -483,6 +494,9 @@ function analyzeTrace(rows, index, header, axis, report) {
     const offset = time[0];
     for (let i = 0; i < time.length; i++) time[i] -= offset;
   }
+  const clock = inspectClock(time);
+  const hasThrottle = (throttleIndex !== undefined || mixerIndex !== undefined) && throttle.every(Number.isFinite);
+  if (!hasThrottle) throttle.fill(0);
   const equalized = equalize(time, signals);
   const t = equalized.time, [u, g, thr, d, dbg] = equalized.signals;
   if (t.length < 4) throw new Error(`У сесії лише ${t.length} коректних рядків; потрібно щонайменше 4 для аналізу ${axisName}.`);
@@ -490,7 +504,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   const frameLength = Math.floor(rate), responseLength = Math.floor(0.5 * rate);
   const noiseFrameLength = Math.max(ardu || inav ? 3 : 0, Math.floor(0.3 * rate));
   if (frameLength < 2 || noiseFrameLength < 2 || responseLength < 2) throw new Error(`Частота семплів надто низька для ${axisName}.`);
-  const starts = (ardu || inav) && (rate < 50 || !source) ? [] : traceWindows({ time: t }, frameLength, 16);
+  const starts = rate < 50 || !source || !filteredPrefix ? [] : clock.continuous(traceWindows({time:t},frameLength,16), t);
   const responseTime = Float64Array.from({ length: responseLength }, (_, i) => i * dt);
   const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt, stage(0.02, 0.46, 'Розрахунок відгуку'));
   const maxThrottleWindow = new Float64Array(starts.length);
@@ -510,8 +524,7 @@ function analyzeTrace(rows, index, header, axis, report) {
     toolow[i] = responseMaxInput[i] > 20 ? 1 : 0;
     highCount += high[i]; eligibleCount += toolow[i];
   }
-  if (highCount < 10) high.fill(0);
-  if (eligibleCount < 10) toolow.fill(0);
+
   const fullSelected = Uint8Array.from(toolow, value => value);
   report(0.46, 'Оцінка якості відгуку');
   const full = weightedMode(deconvolved.responses, fullSelected, responseTime);
@@ -529,9 +542,13 @@ function analyzeTrace(rows, index, header, axis, report) {
   for (let w = 0; w < starts.length; w++) { lowSelected[w] = low[w] * toolow[w]; highSelected[w] = high[w] * toolow[w]; }
   report(0.50, 'Розподіл відгуків');
   const lowResponse = weightedMode(deconvolved.responses, lowSelected, responseTime);
-  const highResponse = high.some(Boolean) ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
-  const noiseStarts = (ardu && !source) || ((ardu || inav) && rate < 50)
-    ? [] : traceWindows({ time: t }, noiseFrameLength, 16);
+  const highResponse = highCount >= 10 ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
+  report(0.52, 'Якість відгуку та діапазони газу');
+  const diagnosis = diagnose({clock,rate,source,filtered:filteredPrefix,throttle:hasThrottle ? thr : null,
+    starts,frameLength,low:lowSelected,high:highSelected,lowResponse,highResponse,time:responseTime,
+    responses:deconvolved.responses,weightedMode});
+  const noiseStarts = (ardu && !source) || rate < 50
+    ? [] : clock.continuous(traceWindows({time:t},noiseFrameLength,Math.min(16,noiseFrameLength)),t);
   const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'), ardu ? 0 : undefined);
   const noiseRaw = raw
     ? noiseSpectrum(t, thr, equalized.signals.at(-1), noiseStarts, noiseFrameLength, stage(0.66, 0.77, 'Gyro до фільтрів'))
@@ -565,7 +582,7 @@ function analyzeTrace(rows, index, header, axis, report) {
     avgTime: deconvolved.avgTime
   };
   const performanceData = performanceReport(rows, index, header, axis, time, input, gyro, source, filteredPrefix,
-    windowsMeta.low >= 10 && (!ardu || rate >= 50) ? lowResponse : null, responseTime);
+    diagnosis.low.metrics);
   if (((!ardu && !inav) || rate > 200) && source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
     const error = Float64Array.from(u, (value, i) => value - g[i]);
     const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'), ardu ? 0 : undefined);
@@ -573,7 +590,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   }
   report(1, 'Готово');
   return {
-    performanceData, dLowpass: isDLowpass(header), name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
+    diagnosis, motorThrottle: axis === 0 ? throttle : null, performanceData, dLowpass: isDLowpass(header), name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
     hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
     responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
     lowResponse, highResponse, throttleResponse,
@@ -621,6 +638,8 @@ function summarizeSession(csvText, name, header, report) {
   if (inav) describeInav(metadata, csv.index);
   const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i,
     (fraction, label) => report(0.04 + 0.96 * (i + fraction) / AXES.length, `${axis} · ${label}`)));
+  motorCoverage(traces, csv.rows, csv.index, metadata, traces[0].motorThrottle);
+  delete traces[0].motorThrottle;
   for (const trace of traces) trace.filters = inav ? inavRecommendations(trace, metadata) : filterRecommendations(trace, metadata);
   const time = traces[0];
   return {
@@ -669,6 +688,8 @@ function analyzeDataFlash(bytes,report) {
     return tr;
   });
   const time=traces[0];
+  motorCoverage(traces,rows,index,metadata,traces[0].motorThrottle,motorRows,motorIndex);
+  delete traces[0].motorThrottle;
   const motorData=motorRows.length?motors(motorRows,motorIndex,metadata):null;
   if (motorData) for (const point of motorData.points) point[0]+=motorRows[0][0]/1e6;
   const session={name:'ArduPilot · '+metadata.source,metadata,duration:time.timeEnd-time.timeStart,

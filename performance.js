@@ -43,28 +43,7 @@ export function motors(rows, index, header) {
     lower: scaled && count ? 100 * lower / count : null };
 }
 
-function stepMetrics(response, time) {
-  const y = response.average;
-  const tail = Array.from(y).filter((_, i) => time[i] >= 0.30 && time[i] <= 0.45).sort((a,b) => a-b);
-  const level = tail[Math.floor(tail.length / 2)];
-  if (!(level > 0.25) || !y.every(Number.isFinite)) return {};
-  const first = y.findIndex(v => v >= level * 0.1);
-  const last = y.findIndex(v => v >= level * 0.9);
-  let outside = -1, peak = 0;
-  for (let i = 0; i < y.length; i++) {
-    peak = Math.max(peak, y[i]);
-    if (Math.abs(y[i] - level) > 0.05 * level) outside = i;
-  }
-  const settled = outside + 1;
-  return {
-    delay: first > 0 ? time[first] * 1000 : null,
-    rise: last > first && first > 0 ? (time[last] - time[first]) * 1000 : null,
-    overshoot: 100 * (peak / level - 1),
-    settling: time.at(-1) - time[settled] >= 0.05 ? time[settled] * 1000 : null
-  };
-}
-
-export function performanceReport(rows, index, header, axis, time, input, gyro, source, filtered, response, responseTime) {
+export function performanceReport(rows, index, header, axis, time, input, gyro, source, filtered, step) {
   const series = {}, metrics = {};
   function channel(name, key, normalize = false) {
     const id = index[key];
@@ -98,7 +77,7 @@ export function performanceReport(rows, index, header, axis, time, input, gyro, 
     metrics.rms = Math.sqrt(sum / time.length);
     metrics.errorPeak = peak;
     series.error = preview(time, i => input[i] - gyro[i]);
-    if (response) Object.assign(metrics, stepMetrics(response, responseTime));
+    if (step) Object.assign(metrics, step);
   }
   return { metrics, series, source };
 }

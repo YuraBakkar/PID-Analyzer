@@ -203,7 +203,7 @@ function render() {
   if (baseline.selectedOptions[0]?.disabled) baseline.value = '';
   results.classList.toggle('ardupilot', ap);
   results.classList.toggle('inav', inav);
-  results.classList.toggle('no-throttle', (ap || inav) && !s.metadata.throttle);
+  results.classList.toggle('no-throttle', !tr.diagnosis.hasThrottle);
   for (const note of document.querySelectorAll('.tpa-note')) note.classList.toggle('hidden', tr.tpaPercent == null);
   document.querySelector('#performance-view .chart-kicker').textContent = platform.toUpperCase() + ' · PID PERFORMANCE';
   document.querySelector('#filter-report .chart-kicker').textContent = ap ? 'ARDUPILOT · INS / RATE PID' : inav ? 'INAV · GYRO / D-TERM' : 'BETAFLIGHT · PID TUNING → FILTER SETTINGS';
@@ -214,6 +214,7 @@ function render() {
   document.querySelector('#noise-gyro-chart').parentElement.querySelector('h3').textContent = ap ? 'Гіроскоп · ' + s.traces[axisIndex].gyroPrefix : 'Після фільтрації';
   document.querySelector('#noise-gyro-chart').parentElement.querySelector('.chart-kicker').textContent = ap ? 'ARDUPILOT GYRO' : 'FILTERED GYRO';
   document.querySelector('#report-name').textContent = s.sourceName;
+  diagnostics.quality(s,tr);
   const averageQuality = tr.quality.length ? tr.quality.reduce((sum, value) => sum + value, 0) / tr.quality.length : 0;
   document.querySelector('#stats').innerHTML = `<div class="stat"><span>Тривалість сесії</span><strong>${s.duration.toFixed(1)} <small>сек</small></strong></div><div class="stat"><span>Частота семплів</span><strong>${s.sampleRate.toLocaleString('uk-UA')} <small>Hz</small></strong></div><div class="stat"><span>Рядків даних</span><strong>${s.rows.toLocaleString('uk-UA')}</strong></div><div class="stat"><span>Вікон response</span><strong>${tr.windows.total} <small>усього</small></strong></div><div class="stat"><span>Придатні вікна</span><strong>${tr.windows.eligible} <small>input &gt; 20°/s</small></strong></div><div class="stat"><span>Low / high windows</span><strong>${tr.windows.low} / ${tr.windows.high}</strong></div><div class="stat"><span>Середня вага якості</span><strong>${(averageQuality * 100).toFixed(0)}<small>%</small></strong></div><div class="stat"><span>P gain</span><strong>${tr.p || '—'}</strong></div>`;
   const meta = s.metadata;
@@ -276,6 +277,7 @@ const performanceRows = [
   ['rms', 'Помилка RMS, °/с'], ['errorPeak', 'Макс. |помилка|, °/с'],
   ['delay', 'Затримка до 10%, мс'], ['rise', 'Наростання, мс'],
   ['overshoot', 'Переліт, %'], ['settling', 'Стабілізація, мс'],
+  ['undershoot', 'Провал після піка, %'], ['ringHz', 'Коливання відгуку, Hz'], ['amplitude', 'Амплітуда, %'],
   ['frequency', 'Пік спектра помилки, Hz'], ['iPeak', 'Макс. |I|'], ['dRms', 'D RMS'],
   ['upper', 'Мотори ≥ 99%, %'], ['lower', 'Мотори ≤ 1%, %']
 ];
@@ -315,12 +317,15 @@ function renderPerformance() {
   }
   document.querySelector('#metric-source').textContent = describe(session) + (reference ? ' / Попередня сесія · ' + describe(reference) : '');
   const hints = [];
-  if (trace.pidAdvice) hints.push(...trace.pidAdvice.map(a=>insightItem(a.kind,a.title,a.text)));
+  const support = trace.diagnosis.low;
+  if (support.confidence === 'low' || (!support.metrics && trace.performanceData.source))
+    hints.push(insightItem('caution','Обмежена достовірність','Показники відгуку потребують перевірки. Відкрий «Якість логу» для цієї осі.'));
+  if (trace.pidAdvice) hints.push(...trace.pidAdvice.filter(a=> a.kind!=='caution' || support.confidence!=='low').map(a=>insightItem(a.kind,a.title,a.text)));
   else if (!data?.source || !trace.filteredPrefix) hints.push(insightItem('caution', 'Неповний запис', 'Для оцінки відстеження потрібні gyro після фільтрів і setpoint або axisP з відомим P.'));
   else if (data.source === 'P') hints.push(insightItem('caution', 'Ціль реконструйована', 'Помилка оцінена за P. Зміна підсилення під час польоту може спотворити результат.'));
   if (reference && data?.source !== reference.traces[axisIndex].performanceData?.source) hints.push(insightItem('caution', 'Різні джерела команди', 'Різницю метрик не можна приписати лише змінам PID.'));
   if (session.motors?.upper > 0) hints.push(insightItem('info', 'Мотори біля верхньої межі', 'Зістав піки помилки з командами моторів. Поблизу максимуму може бракувати запасу для корекції.'));
-  if (!trace.pidAdvice && data?.metrics.overshoot > 15) hints.push(insightItem('caution', 'Переліт понад 15%', 'Звір зупинки після маневрів з графіками P, D і Feedforward. Перед зміною демпфування перевір шум D-term.'));
+  if (!trace.pidAdvice && support.confidence !== 'low' && data?.metrics.overshoot > diagnostics.limits.overshoot) hints.push(insightItem('caution', 'Переліт понад обраний поріг', 'Звір зупинки після маневрів з графіками P, D і Feedforward. Перед зміною демпфування перевір шум D-term.'));
   if (data?.errorPeak) hints.push(insightItem('info', 'Коливання помилки', `Порівняй смугу біля ${format(data.errorPeak)} Hz зі спектрами Gyro та D-term. Частота сама по собі не визначає причину.`));
   if (!trace.pidAdvice) hints.push(insightItem('hint', 'I та Feedforward', 'Перевір, чи довго I залишається великим після маневру і чи збігається переліт з імпульсом F. За одним максимумом I підсилення не визначити.'));
   document.querySelector('#performance-hints').innerHTML = hints.join('');
@@ -357,30 +362,13 @@ function renderPerformance() {
 }
 
 function renderCharts() {
+  if (currentView === 'throttle-view') {
+    const session = sessions[sessionIndex];
+    return diagnostics.throttle(session,session.traces[axisIndex]);
+  }
   if (currentView === 'performance-view') return renderPerformance();
   if (currentView === 'noise-view') renderNoise(); else renderResponse();
   renderInsights();
-}
-
-function median(values) {
-  if (!values.length) return NaN;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-}
-
-function responseMetrics(response, time) {
-  if (!response) return null;
-  const tail = [], transient = [];
-  for (let i = 0; i < response.average.length; i++) {
-    const value = response.average[i], at = time[i];
-    if (!Number.isFinite(value) || !Number.isFinite(at)) continue;
-    if (at >= 0.3 && at <= 0.45) tail.push(value);
-    if (at >= 0.01 && at <= 0.2) transient.push(value);
-  }
-  if (!tail.length || !transient.length) return null;
-  const settled = median(tail), peak = Math.max(...transient);
-  return { settled, peak, overshoot: (peak - settled) / Math.max(Math.abs(settled), 0.25) };
 }
 
 function insightItem(kind, title, text) {
@@ -404,13 +392,20 @@ function renderInsights() {
     document.querySelector('#filter-actions').innerHTML = report.actions.map(item =>
       insightItem(item.kind, item.title, item.text)).join('');
   }
+  const support = trace.diagnosis.low;
+  if ((!support.metrics || support.confidence === 'low') && trace.performanceData.source) {
+    responseBox.innerHTML = insightItem('caution','Обмежена достовірність','Перевір якість логу й повтори маневри. Цієї кривої недостатньо для підбору PID.');
+    if (trace.pidAdvice) return;
+  }
   if (trace.pidAdvice) {
     responseBox.innerHTML = trace.pidAdvice.map(a=>insightItem(a.kind,a.title,a.text)).join('');
     return;
   }
-  const selectedWindows = trace.windows.low + trace.windows.high;
-  const low = responseMetrics(trace.lowResponse, trace.responseTime);
-  const high = responseMetrics(trace.highResponse, trace.responseTime);
+  const selectedWindows = trace.windows.low;
+  const responseLevel = info => info.metrics && ({
+    settled:info.metrics.level, peak:info.metrics.level*(1+info.metrics.overshoot/100), overshoot:info.metrics.overshoot/100
+  });
+  const low = responseLevel(support), high = responseLevel(trace.diagnosis.high);
   const responseItems = [];
   if (trace.performanceData && !trace.performanceData.source) {
     responseItems.push(insightItem('caution', 'Немає цілі', 'Увімкни запис setpoint або P для розрахунку відгуку.'));
@@ -420,7 +415,7 @@ function renderInsights() {
     responseItems.push(insightItem('caution', 'Мало придатних вікон', `Є ${selectedWindows} придатних response-вікон. Цього недостатньо для висновку про P або D; потрібен лог із сильнішими рухами по цій осі.`));
   } else {
     responseItems.push(insightItem('info', 'Пізній відгук', `Low input: медіана на 300–450 ms — ${low.settled.toFixed(2)} при нормалізованому орієнтирі 1. Це опис виміряного відгуку, не готове значення PID.`));
-    if (low.overshoot >= 0.2) {
+    if (low.overshoot * 100 > diagnostics.limits.overshoot) {
       responseItems.push(insightItem('caution', 'Помітний перехідний пік', `Пік low input близько ${low.peak.toFixed(2)}, приблизно на ${(low.overshoot * 100).toFixed(0)}% вище пізнього відгуку. Перевір bounceback/коливання; не підвищуй P лише за цим числом. D може додати демпфування, якщо D-term шум і температура моторів це дозволяють.`));
     } else if (low.overshoot <= 0.1) {
       responseItems.push(insightItem('good', 'Великий overshoot не видно', 'У зваженій low-input кривій пік близький до пізнього рівня. Звір це з реальною поведінкою в польоті та графіком vs log time.'));
@@ -438,7 +433,7 @@ function renderInsights() {
     }
   }
   responseItems.push(insightItem('hint', 'Як застосовувати підказки', 'Змінюй один параметр за раз і порівнюй новий лог із цим. Step response не оцінює I-term або feedforward окремо.'));
-  responseBox.innerHTML = responseItems.join('');
+  if (!trace.performanceData.source || (support.metrics && support.confidence !== 'low')) responseBox.innerHTML = responseItems.join('');
 
   if (!trace.noiseGyro.analysis || !trace.noiseD.analysis) {
     noiseBox.textContent = 'Аналіз резонансів недоступний. Онови сторінку й відкрий лог повторно.';
@@ -514,19 +509,21 @@ function renderPeaks(canvas, plot) {
 
 function renderResponse() {
   const s = sessions[sessionIndex], tr = s.traces[axisIndex];
+  diagnostics.diagnosis(s);
+  document.querySelector('#step-markers').replaceChildren();
   const traceLabel = document.querySelector('#trace-chart').parentElement.querySelector('.legend span');
   traceLabel.lastChild.textContent = tr.pidAdvice && tr.performanceData.source ? tr.performanceData.source : tr.performanceData?.source === 'setpoint' ? 'Setpoint' : tr.performanceData?.source === 'P' ? 'Оцінка через P' : 'Ціль недоступна';
   const missingTarget = tr.performanceData && !tr.performanceData.source;
   drawChart(document.querySelector('#trace-chart'), [{ points: missingTarget ? [] : tr.samples.map(p => [p[0], p[1]]), color: '#6ac582' }, { points: tr.samples.map(p => [p[0], p[2]]), color: '#7aa7ef' }], { yDomain: [-tr.traceLimit * 1.1, tr.traceLimit * 1.1], formatX: x => `${x.toFixed(0)}s` });
   drawChart(document.querySelector('#throttle-chart'), [{ points: tr.samples.map(p => [p[0], p[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: tr.tpaPercent == null ? [] : [tr.tpaPercent], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
-  if (missingTarget || (tr.pidAdvice && tr.sampleRate < 50)) {
+  if (missingTarget || tr.sampleRate < 50 || !tr.windows.total) {
     const windowChart = responseStyle === 'throttle' ? '#response-throttle-chart' : '#response-time-chart';
     for (const selector of [windowChart, '#response-chart']) {
-      drawChart(document.querySelector(selector), [], { empty: missingTarget ? 'Ціль недоступна' : 'Частота запису нижча за 50 Hz' });
+      drawChart(document.querySelector(selector), [], { empty: missingTarget ? 'Ціль недоступна' : tr.sampleRate < 50 ? 'Частота запису нижча за 50 Hz' : 'Немає неперервних вікон' });
     }
     return;
   }
-  if (responseStyle === 'throttle' && tr.pidAdvice && !s.metadata.throttle) drawChart(document.querySelector('#response-throttle-chart'), [], {empty:'Газ не записано. Вибери vs log time.'});
+  if (responseStyle === 'throttle' && !tr.diagnosis.hasThrottle) drawChart(document.querySelector('#response-throttle-chart'), [], {empty:'Газ не записано. Вибери vs log time.'});
   else if (responseStyle === 'throttle') drawHeatmap(document.querySelector('#response-throttle-chart'), tr.throttleResponse.values, tr.throttleResponse.rows, tr.throttleResponse.columns, tr.throttleResponse.throttleEdges, tr.throttleResponse.time, { yMax: 0.5, valueMin: 0, valueMax: 2, xMin: 0, xMax: 100, xFormat: value => `${value.toFixed(0)}%`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
   else drawHeatmap(document.querySelector('#response-time-chart'), tr.responseByTime, tr.responseTime.length, tr.avgWindowTime.length, tr.avgWindowTime, tr.responseTime, { yMin: 0, yMax: 0.5, valueMin: 0, valueMax: 2, xMin: tr.avgWindowTime[0] || 0, xMax: tr.avgWindowTime.at(-1) || 1, xFormat: value => `${value.toFixed(1)}s`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
   drawResponseDensity(document.querySelector('#response-chart'), tr);
@@ -716,7 +713,7 @@ function drawResponseDensity(canvas, trace) {
     ctx.fillStyle = '#7c8980'; ctx.textAlign = 'center'; ctx.fillText(`${Math.round(i * 125)}ms`, x, h - 7);
   }
   for (const [response, color] of [[trace.lowResponse, '#7aa7ef'], [trace.highResponse, '#e9bc71']]) {
-    if (!response) continue;
+    if (!response || (response === trace.lowResponse && !trace.windows.low)) continue;
     ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2;
     let started = false;
     for (let i = 0; i < response.average.length; i++) {
@@ -725,6 +722,7 @@ function drawResponseDensity(canvas, trace) {
     }
     ctx.stroke();
   }
+  diagnostics.markers(ctx,trace,X,Y,m.l,w-m.r,m.t,h-m.b);
 }
 
 function renderNoise() {
@@ -739,7 +737,7 @@ function renderNoise() {
     const canvas = document.getElementById(id);
     const source = id === 'noise-raw-chart' ? tr.rawPrefix : id === 'noise-gyro-chart' ? tr.filteredPrefix : null;
     canvas.parentElement.querySelector('.chart-unit').textContent = source || (plot ? 'log color' : '—');
-    if (tr.pidAdvice && !session.metadata.throttle) drawChart(canvas,[],{empty:'Газ не записано'});
+    if (!tr.diagnosis.hasThrottle) drawChart(canvas,[],{empty:'Газ не записано'});
     else if (tr.pidAdvice && plot && !plot.histSum && tr.sampleRate < 50 && id !== 'noise-debug-chart') drawChart(canvas,[],{empty:'Замала частота запису або немає сигналу'});
     else drawNoiseHeatmap(canvas, plot, bounds, empty, plot?.analysis?.peaks);
   }
@@ -863,6 +861,10 @@ function drawThrottleHistogram(canvas, trace) {
   for (let i = 0; i <= 4; i++) { ctx.fillStyle = '#7c8980'; ctx.textAlign = 'center'; ctx.fillText(`${i * 25}%`, m.l + pw * i / 4, h - 7); }
 }
 
+function tableLines(selector) {
+  return Array.from(document.querySelectorAll(selector+' tr'),row=>Array.from(row.cells,cell=>cell.innerText).join('  |  '));
+}
+
 function exportCurrentReport() {
   const section = document.querySelector(`#${currentView}`);
   const originalAxis = axisIndex, reports = [];
@@ -878,7 +880,17 @@ function exportCurrentReport() {
       if (currentView === 'performance-view') copy.title += ' · ' + [...card.querySelectorAll('.legend span')].map(node => node.textContent).join(' / ');
       return copy;
     });
-    reports.push({ axis, charts: snapshots });
+    const notes = [];
+    if (currentView === 'throttle-view') {
+      notes.push('Команда '+document.querySelector('#band-group').selectedOptions[0].textContent,...tableLines('#band-table'));
+      notes.push(...Array.from(document.querySelectorAll('#band-advice p'),p=>p.textContent));
+    } else if (currentView === 'response-view') {
+      notes.push(document.querySelector('#diag-advice').children[axis].querySelector('p').textContent);
+      const key = document.querySelector('#step-markers');
+      if (key.textContent) notes.push(document.querySelector('#mark-group').selectedOptions[0].textContent+' · '+
+        (key.children.length ? Array.from(key.children,x=>x.innerText).join('  /  ') : key.textContent));
+    }
+    reports.push({ axis, charts: snapshots, notes });
   }
   axisIndex = originalAxis;
   document.querySelectorAll('[data-axis]').forEach(item => item.classList.toggle('active', Number(item.dataset.axis) === axisIndex));
@@ -886,13 +898,14 @@ function exportCurrentReport() {
   const width = Math.max(...reports.flatMap(report => report.charts.map(canvas => canvas.width)));
   const metadata = [...document.querySelectorAll('#metadata-grid .metadata-item')].map(item => [item.querySelector('span').textContent, item.querySelector('strong').textContent]);
   const summary = [];
+  if (currentView === 'response-view') summary.push(...tableLines('#axis-diagnosis'));
   if (currentView === 'performance-view') {
     if (baseline.value) summary.push('Порівняння · ' + baseline.selectedOptions[0].textContent + ' · поточна / попередня (Δ)');
     summary.push(...Array.from(document.querySelectorAll('#metric-table tr'), row =>
       Array.from(row.cells, cell => cell.innerText.replace(/\n/g, ' / ')).join('     |     ')));
   }
   const metadataRows = Math.ceil(metadata.length / 2);
-  const height = reports.reduce((sum, report) => sum + 44 + report.charts.reduce((inner, canvas) => inner + canvas.height + 36, 0), 70) + 42 + (metadataRows + summary.length) * 22;
+  const height = reports.reduce((sum, report) => sum + 44 + report.notes.length*22 + report.charts.reduce((inner, canvas) => inner + canvas.height + 36, 0), 70) + 42 + (metadataRows + summary.length) * 22;
   const output = document.createElement('canvas'); output.width = width; output.height = height;
   const ctx = output.getContext('2d'); ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = '#e8eee9'; ctx.font = 'bold 26px sans-serif'; ctx.fillText(`${sessions[sessionIndex].sourceName} · ${sessions[sessionIndex].name} · ${currentView.split('-')[0]}`, 24, 42);
@@ -904,6 +917,12 @@ function exportCurrentReport() {
   }
   for (const report of reports) {
     ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(AXIS_LABELS[report.axis], 24, top + 22); top += 40;
+    ctx.font = '13px sans-serif';
+    ctx.fillStyle = '#dce9de';
+    for (const line of report.notes) {
+      ctx.fillText(line,24,top+14,width-48);
+      top+=22;
+    }
     for (const chart of report.charts) {
       ctx.font = 'bold 13px sans-serif';
       ctx.fillStyle = '#dce9de';

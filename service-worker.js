@@ -9,6 +9,8 @@ const APP_SHELL = [
   `/decoder-worker.js?v=${APP_VERSION}`,
   '/resonances.js',
   '/performance.js',
+  '/diagnostics.js',
+  '/diagnostics-view.js',
   '/filters.js',
   '/ardupilot.js',
   '/inav.js',

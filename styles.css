@@ -55,3 +55,27 @@ html:has(#chart-viewer[open]){overflow:hidden}
 .filter-note{color:#aab9ad;font-size:12px;line-height:1.55;margin:12px 0 0}
 #noise-details .insight-list{margin-top:12px}
 .inav .bf-only,.ardupilot .bf-only,.no-throttle .chart-card:has(#throttle-chart,#noise-throttle-chart,#throttle-hist-chart){display:none}
+.quality-panel{margin:10px 0 18px;padding:13px 16px;background:var(--panel);border:1px solid var(--line);border-radius:9px}
+.quality-panel summary,.diag-options summary{font-size:13px;color:var(--green);cursor:pointer}
+#quality-facts,#diag-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:8px;margin:14px 0}
+#quality-facts div,#diag-limits label{padding:10px;background:#111713;border-radius:6px;color:#9fb2a5;font-size:12px;overflow-wrap:anywhere}
+#quality-facts strong{display:block;margin-top:5px;color:#e3ede6;font-size:14px}
+.diag-options{margin:14px 0 0}
+.diag-select,#diag-limits label{font-size:12px;color:#acbdb1}
+.diag-select select,#diag-limits input,#diag-limits button{padding:7px 9px;border:1px solid #37483c;border-radius:6px;color:#dcf4e1;background:#111713;font-size:12px}
+#diag-limits input{width:100%;margin-top:6px}
+#diag-limits button{cursor:pointer;color:var(--green)}
+.diag-table{overflow:auto;margin:14px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.diag-table table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right}
+.diag-table td,.diag-table th{padding:8px 10px;border-bottom:1px solid var(--line)}
+.diag-table th:first-child{text-align:left}
+.diag-table th{font-weight:500;color:#adbdaf}
+.diag-table .chosen{background:#213128}
+.diag-table .ok{color:#8edba2}.diag-table .warn{color:#efbd70}.diag-table .bad{color:#ff978e}
+.diag-table .dim{color:#92a297}.diag-table small{display:block;color:#afbab4}
+.marker-key,#band-key,#response-chart~.legend{display:flex;gap:6px 13px;flex-wrap:wrap;font-size:11px;line-height:1.55;color:#bfcec4}
+.marker-key:not(:empty){padding-top:8px}
+.marker-key b{font-weight:600;margin-right:4px}
+#band-key span{display:flex;align-items:center;gap:6px}
+#chart-viewer .marker-key{flex-shrink:0}
+@media(max-width:640px){.diag-table{font-size:11px}.diag-table td,.diag-table th{padding:7px 5px}.quality-panel summary{line-height:1.6}.diag-select select{padding:5px}.diag-select{white-space:nowrap}.report-tabs .tab{flex:1 1 40%}}
