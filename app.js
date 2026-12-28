@@ -221,22 +221,22 @@ function renderInsights() {
   responseBox.innerHTML = responseItems.join('');
 
   const noiseItems = [];
-  const gyroPeaks = detectNoisePeaks(trace.noiseGyro);
-  if (gyroPeaks.length) {
-    const peakLines = gyroPeaks.map(peak => `${peak.frequency.toFixed(0)} Hz · помітний у ${(peak.support * 100).toFixed(0)}% throttle-діапазонів`).join('; ');
-    const stable = gyroPeaks.some(peak => peak.support >= 0.6);
-    noiseItems.push(insightItem('info', 'Кандидати частот gyro', `${peakLines}. ${stable ? 'Стабільний по throttle вузький пік може вказувати на резонанс; перевір його походження перед static notch.' : 'Піки не повторюються стабільно по throttle; перевір зв’язок із RPM перед вибором dynamic/RPM filter.'}`));
-  } else {
-    noiseItems.push(insightItem('info', 'Чітких вузьких піків не знайдено', 'У спектрі немає локального піка, який повторюється в кількох throttle-діапазонах. Це не означає, що фільтри можна вимкнути.'));
+  const { bands, peaks } = trace.noiseGyro.analysis;
+  const fixed = peaks.filter(p => p.kind === 'fixed');
+  const moving = peaks.filter(p => p.kind === 'moving');
+  if (!peaks.length) {
+    noiseItems.push(insightItem('caution', 'Gyro · ' + trace.gyroPrefix, bands < 3
+      ? `Достатньо даних лише в ${bands} діапазонах газу з 20. Для порівняння потрібно хоча б три.`
+      : 'У межах 100–1000 Hz до половини частоти запису немає повторюваних піків за критеріями пошуку. Широкосмуговий шум може залишатися.'));
   }
-  if (!trace.hasDTrace) {
-    noiseItems.push(insightItem('caution', 'D-term не записаний', 'Цей лог не містить axisD. Не оцінюй допустимий D лише за gyro spectrum; увімкни запис D-term у Blackbox для наступного логу.'));
-  } else if (!trace.noiseD.histSum) {
-    noiseItems.push(insightItem('caution', 'D-term без вимірюваного сигналу', 'Колонка axisD є, але спектр порожній. Перевір налаштування Blackbox і повтори запис перед зміною D або D-фільтра.'));
-  } else {
-    const dPeaks = detectNoisePeaks(trace.noiseD);
-    noiseItems.push(insightItem('info', 'D-term спектр доступний', dPeaks.length ? `Кандидати D-term піків: ${dPeaks.map(peak => `${peak.frequency.toFixed(0)} Hz`).join(', ')}. Зістав їх із gyro та перевір температуру моторів після польоту.` : 'Порівняй D-term спектр по throttle з gyro та перевір температуру моторів.'));
-  }
+  if (fixed.length) noiseItems.push(insightItem('info', 'Стабільна частота · Static notch',
+    `Близько ${fixed.map(p => p.frequency.toFixed(0)).join(', ')} Hz. Перевір кріплення, раму й пропелери. Якщо смуга повторюється в іншому логу, оціни потребу у вузькому статичному фільтрі.`));
+  if (moving.length) noiseItems.push(insightItem('info', 'Частота змінюється з газом',
+    `Діапазони ${moving.map(p => p.min.toFixed(0) + '–' + p.max.toFixed(0)).join(', ')} Hz. Зістав із телеметрією моторів для перевірки RPM filter. Для рухомих піків перевір також покриття Dynamic notch.`));
+  if (peaks.length && !fixed.length && !moving.length) noiseItems.push(insightItem('caution', 'Невизначений характер піків', 'Запиши довші ділянки на різних рівнях газу перед вибором типу фільтра.'));
+  if (!trace.noiseD.histSum) noiseItems.push(insightItem('caution', 'D-term недоступний',
+    trace.hasDTrace ? 'Спектр порожній. Перевір запис D-term.' : 'На цій осі немає axisD. За одним gyro оцінити шум D-term неможливо.'));
+  else noiseItems.push(insightItem('info', 'D-term', `Повторюваних піків на графіку — ${trace.noiseD.analysis.peaks.length}. Зістав їх із gyro на тих самих рівнях газу.`));
   if (!trace.hasDebugTrace || !trace.noiseDebug.histSum) {
     noiseItems.push(insightItem('caution', 'Filter transmission недоступний', `У debug немає придатного сигналу (debug_mode: ${session.metadata.debug_mode || 'не записаний'}). Для цього порівняння потрібен Blackbox debug log у відповідному режимі.`));
   } else {
@@ -246,53 +246,31 @@ function renderInsights() {
   noiseBox.innerHTML = noiseItems.join('');
 }
 
-function detectNoisePeaks(plot) {
-  if (!plot?.histSum || !plot.smooth?.length) return [];
-  const aggregate = new Float64Array(plot.rows), activeThrottle = [];
-  for (let column = 0; column < plot.columns; column++) {
-    const occupancy = plot.throttleCounts[column];
-    if (occupancy > 0) activeThrottle.push(column);
-  }
-  if (!activeThrottle.length) return [];
-  for (let row = 0; row < plot.rows; row++) {
-    let sum = 0, weights = 0;
-    for (const column of activeThrottle) {
-      const weight = plot.throttleCounts[column];
-      sum += plot.smooth[row * plot.columns + column] * weight; weights += weight;
-    }
-    aggregate[row] = sum / (weights || 1);
-  }
-  const candidates = [];
-  for (let row = 2; row < plot.rows - 2; row++) {
-    const frequency = plot.frequencyEdges[row];
-    if (frequency < 100 || frequency > 1000) continue;
-    const value = aggregate[row];
-    if (value < aggregate[row - 1] || value < aggregate[row + 1]) continue;
-    const neighbors = [];
-    for (let offset = -6; offset <= 6; offset++) if (Math.abs(offset) > 2 && row + offset >= 0 && row + offset < plot.rows) neighbors.push(aggregate[row + offset]);
-    const baseline = median(neighbors);
-    const prominence = value / Math.max(baseline, 1e-9);
-    if (prominence < 1.35) continue;
-    let support = 0;
-    for (const column of activeThrottle) {
-      let maxRow = -1, maxValue = -Infinity;
-      for (let test = 0; test < plot.rows; test++) {
-        const f = plot.frequencyEdges[test];
-        if (f < 100 || f > 1000) continue;
-        const sample = plot.smooth[test * plot.columns + column];
-        if (sample > maxValue) { maxValue = sample; maxRow = test; }
-      }
-      if (Math.abs(maxRow - row) <= 2) support++;
-    }
-    candidates.push({ row, frequency, support: support / activeThrottle.length, prominence });
-  }
-  candidates.sort((a, b) => b.support * b.prominence - a.support * a.prominence);
-  const selected = [];
-  for (const peak of candidates) {
-    if (selected.every(other => Math.abs(other.row - peak.row) > 4)) selected.push(peak);
-    if (selected.length === 3) break;
-  }
-  return selected;
+const peakColors = ['#ffda70', '#ff9bd5', '#8ceaff', '#ffffff', '#ff9a77'];
+
+function renderPeaks(canvas, plot) {
+  const { bands, peaks } = plot.analysis;
+  const labels = { fixed: 'Стабільна', moving: 'Змінна', uncertain: 'Невизначена' };
+  const list = canvas.parentElement.querySelector('.peak-list');
+  list.replaceChildren();
+  if (!plot.histSum) return;
+  if (!peaks.length) list.textContent = bands < 3 ? 'Замало діапазонів газу' : 'Повторюваних піків не знайдено';
+  peaks.forEach((peak, i) => {
+    const item = document.createElement('div');
+    item.style.borderColor = peakColors[i];
+    const title = document.createElement('strong');
+    const { points, frequency, min, max, width, q, harmonic } = peak;
+    title.textContent = `#${i + 1} · ${frequency.toFixed(1)} Hz · ${labels[peak.kind]}`;
+    const metrics = [
+      `${min.toFixed(0)}–${max.toFixed(0)} Hz при ${points[0].throttle.toFixed(0)}–${points.at(-1).throttle.toFixed(0)}% газу`,
+      `${points.length}/${bands} діапазонів · впевненість ${peak.confidence}`,
+      width ? `Ширина −3 dB ≈ ${width.toFixed(1)} Hz · Q ≈ ${q.toFixed(1)}` : 'Ширина й Q не визначені',
+      `Амплітуда ×${peak.contrast.toFixed(1)} відносно фону`
+    ];
+    if (harmonic) metrics.push(`Можлива гармоніка ×${harmonic.multiple} від ${harmonic.base.toFixed(1)} Hz`);
+    item.append(title, metrics.join('\n'));
+    list.append(item);
+  });
 }
 
 function renderResponse() {
@@ -371,15 +349,15 @@ function drawNoiseHeatmap(canvas, plot, bounds, empty, peakMarkers = []) {
     ctx.fillStyle = '#d0b980'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
     ctx.fillText(empty, m.l + pw / 2, m.t + ph / 2);
   } else {
-    const frequencyMin = plot.frequencyEdges[0];
-    const frequencyMax = Math.min(1000, plot.frequencyEdges.at(-1));
+    const frequencyMin = plot.frequencies[0];
+    const frequencyMax = Math.min(1000, plot.frequencies.at(-1));
     const image = ctx.createImageData(W, H);
     for (let py = Math.floor(m.t * dpr); py < Math.ceil((m.t + ph) * dpr); py++) {
       const throttle = 100 - ((py / dpr - m.t) / ph) * 100;
       const column = Math.max(0, Math.min(plot.columns - 1, Math.floor(throttle / 100 * plot.columns)));
       for (let px = Math.floor(m.l * dpr); px < Math.ceil((m.l + pw) * dpr); px++) {
         const frequency = frequencyMin + ((px / dpr - m.l) / pw) * (frequencyMax - frequencyMin);
-        const row = Math.max(0, Math.min(plot.rows - 1, Math.floor((frequency - plot.frequencyEdges[0]) / (plot.frequencyEdges.at(-1) - plot.frequencyEdges[0]) * plot.rows)));
+        const row = Math.max(0, Math.min(plot.rows - 1, Math.round(frequency / plot.step)));
         const value = plot.smooth[row * plot.columns + column];
         const intensity = (Math.log(Math.max(1e-9, value + 1)) - Math.log(Math.max(1e-9, bounds[0]))) / (Math.log(Math.max(1e-9, bounds[1])) - Math.log(Math.max(1e-9, bounds[0])) || 1);
         const color = palette(Math.max(0, Math.min(1, intensity))), at = (py * W + px) * 4;
@@ -399,35 +377,48 @@ function drawNoiseHeatmap(canvas, plot, bounds, empty, peakMarkers = []) {
     ctx.save(); ctx.fillStyle = '#8b988f'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.translate(13, m.t + ph / 2); ctx.rotate(-Math.PI / 2); ctx.fillText('Throttle', 0, 0); ctx.restore();
     ctx.save(); ctx.font = '9px DM Mono, monospace'; ctx.setLineDash([4, 3]);
-    for (const peak of peakMarkers) {
-      const x = m.l + (peak.frequency - frequencyMin) / (frequencyMax - frequencyMin || 1) * pw;
-      if (x < m.l || x > w - m.r) continue;
-      ctx.strokeStyle = '#f5d477'; ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke();
-      ctx.setLineDash([]); ctx.fillStyle = '#f5d477'; ctx.textAlign = 'center'; ctx.fillText(`${peak.frequency.toFixed(0)}Hz`, x, m.t + 10); ctx.setLineDash([4, 3]);
-    }
+    peakMarkers.forEach(({ points }, i) => {
+      const X = point => m.l + point.frequency / frequencyMax * pw;
+      const Y = point => m.t + (1 - point.throttle / 100) * ph;
+      ctx.strokeStyle = peakColors[i];
+      ctx.beginPath();
+      for (const point of points) ctx.lineTo(X(point), Y(point));
+      ctx.stroke();
+      const last = points.at(-1);
+      const x = Math.min(w - m.r - 20, X(last) + 3), y = Math.max(m.t, Y(last) - 14);
+      ctx.fillStyle = '#101512';
+      ctx.fillRect(x, y, 19, 14);
+      ctx.fillStyle = peakColors[i];
+      for (const point of points) ctx.fillRect(X(point) - 2, Y(point) - 2, 4, 4);
+      ctx.fillText('#' + (i + 1), x + 9, y + 10);
+    });
     ctx.restore();
   }
 
   const base = document.createElement('canvas'); base.width = W; base.height = H; base.getContext('2d').drawImage(canvas, 0, 0);
-  canvas.onpointermove = event => {
+  canvas.onpointerdown = canvas.onpointermove = event => {
     const currentRect = canvas.getBoundingClientRect(), x = event.clientX - currentRect.left, y = event.clientY - currentRect.top;
     if (x < m.l || x > w - m.r || y < m.t || y > m.t + ph || !plot.rows || !plot.columns || !plot.histSum) {
       const target = canvas.getContext('2d'); target.setTransform(1, 0, 0, 1, 0, 0); target.drawImage(base, 0, 0); return;
     }
-    const frequencyMin = plot.frequencyEdges[0], frequencyMax = Math.min(1000, plot.frequencyEdges.at(-1));
+    const frequencyMin = plot.frequencies[0], frequencyMax = Math.min(1000, plot.frequencies.at(-1));
     const frequency = frequencyMin + (x - m.l) / pw * (frequencyMax - frequencyMin);
     const throttle = 100 - (y - m.t) / ph * 100;
-    const row = Math.max(0, Math.min(plot.rows - 1, Math.floor((frequency - plot.frequencyEdges[0]) / (plot.frequencyEdges.at(-1) - plot.frequencyEdges[0]) * plot.rows)));
+    const row = Math.max(0, Math.min(plot.rows - 1, Math.round(frequency / plot.step)));
     const column = Math.max(0, Math.min(plot.columns - 1, Math.floor(throttle / 100 * plot.columns)));
     const value = plot.smooth[row * plot.columns + column];
     const target = canvas.getContext('2d'); target.setTransform(1, 0, 0, 1, 0, 0); target.drawImage(base, 0, 0); target.scale(dpr, dpr);
     target.strokeStyle = '#b8f4c3'; target.lineWidth = 1; target.beginPath(); target.moveTo(x, m.t); target.lineTo(x, m.t + ph); target.moveTo(m.l, y); target.lineTo(w - m.r, y); target.stroke();
-    const label = `${frequency.toFixed(1)} Hz  ·  ${throttle.toFixed(1)}%  ·  ${value.toFixed(2)} a.u.`;
+    const label = `${plot.frequencies[row].toFixed(1)} Hz  ·  ${throttle.toFixed(1)}%  ·  ${value.toFixed(2)} a.u.`;
     target.font = '10px DM Mono, monospace'; const labelWidth = target.measureText(label).width + 14;
     const labelX = Math.max(m.l + 3, Math.min(w - m.r - labelWidth - 3, x + 9)), labelY = m.t + 5;
     target.fillStyle = '#101512e8'; target.fillRect(labelX, labelY, labelWidth, 19); target.fillStyle = '#b8f4c3'; target.textAlign = 'left'; target.fillText(label, labelX + 7, labelY + 13);
   };
-  canvas.onpointerleave = () => { const target = canvas.getContext('2d'); target.setTransform(1, 0, 0, 1, 0, 0); target.drawImage(base, 0, 0); };
+  canvas.onpointerleave = event => {
+    if (event.pointerType === 'touch') return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(base, 0, 0);
+  };
 }
 
 function drawResponseDensity(canvas, trace) {
@@ -491,8 +482,9 @@ function renderNoise() {
     ['noise-d-chart', tr.noiseD, noiseBounds[2], 'No D-term trace found']
   ];
   for (const [id, plot, bounds, empty] of configs) {
-    const peaks = id === 'noise-gyro-chart' ? detectNoisePeaks(plot) : [];
-    drawNoiseHeatmap(document.querySelector(`#${id}`), plot, bounds, empty, peaks);
+    const canvas = document.getElementById(id);
+    renderPeaks(canvas, plot);
+    drawNoiseHeatmap(canvas, plot, bounds, empty, plot.analysis.peaks);
   }
   drawChart(document.querySelector('#noise-throttle-chart'), [{ points: tr.samples.map(point => [point[0], point[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: value => `${value.toFixed(0)}s`, formatY: value => `${Math.round(value)}` });
   drawFilterChart(document.querySelector('#filter-chart'), tr, noiseBounds[3]);
@@ -501,17 +493,18 @@ function renderNoise() {
 
 function drawFilterChart(canvas, trace, bounds) {
   const spectrum = trace.meanGyroSpectrum;
-  const points = spectrum.map((value, i) => [trace.noiseGyro.frequencyEdges[i], value]);
+  const points = Array.from(spectrum, (value, i) => [trace.noiseGyro.frequencies[i], value]);
   drawChart(canvas, [{ points, color: '#7aa7ef', width: 1.6 }], { yDomain: bounds, rightMargin: 35, formatX: x => `${x.toFixed(0)}Hz`, formatY: y => y.toFixed(1) });
   const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, ctx = canvas.getContext('2d');
   const m = { l: 48, r: 35, t: 10, b: 27 }, pw = rect.width - m.l - m.r, ph = rect.height - m.t - m.b;
-  const freqMax = trace.noiseGyro.frequencyEdges.at(-2);
+  const freqMax = trace.noiseGyro.frequencies.at(-1);
+  if (!trace.noiseDebug.histSum) return;
   ctx.strokeStyle = '#e9bc71'; ctx.lineWidth = 1.7; ctx.beginPath();
   let begun = false;
   for (let i = 0; i < trace.filterTransmission.length; i++) {
     const value = trace.filterTransmission[i];
     if (!Number.isFinite(value)) { begun = false; continue; }
-    const x = m.l + trace.noiseGyro.frequencyEdges[i] / freqMax * pw;
+    const x = m.l + trace.noiseGyro.frequencies[i] / freqMax * pw;
     const y = m.t + (100 - Math.max(0, Math.min(100, value * 100))) / 100 * ph;
     if (!begun) { ctx.moveTo(x, y); begun = true; } else ctx.lineTo(x, y);
   }

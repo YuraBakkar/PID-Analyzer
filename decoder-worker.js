@@ -1,3 +1,4 @@
+import { analyzeResonances } from '/resonances.js';
 import createBlackboxDecoder from '/wasm/blackbox-decoder.js';
 
 const AXES = ['roll', 'pitch', 'yaw'];
@@ -316,7 +317,7 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
   const trim = Math.floor(16 * 2 / 0.3);
   const active = windows.slice(0, Math.max(0, windows.length - trim));
   const fftLength = frameLength + (1024 - frameLength % 1024);
-  const frequencyCount = Math.floor((fftLength / 2 + 1) / 4);
+  const frequencyCount = fftLength / 2 + 1;
   const win = hann(frameLength);
   const throttleCounts = new Float64Array(101);
   const hist = new Float64Array(frequencyCount * 101);
@@ -328,15 +329,13 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
       real[i] = signal[start + i] * win[i];
       maxThr = Math.max(maxThr, Math.abs(throttle[start + i] * win[i]));
     }
-    const [freqReal] = fft(real, imag);
+    const [freqReal, freqImag] = fft(real, imag);
     const throttleBin = histogramIndex(maxThr, 0, 100, 101);
     if (throttleBin >= 0) throttleCounts[throttleBin]++;
     if (throttleBin < 0) continue;
     const scale = 1 / Math.sqrt(fftLength);
     for (let k = 0; k <= fftLength / 2; k++) {
-      const frequency = k / (fftLength * (time[1] - time[0]));
-      const fbin = histogramIndex(frequency, 0, maxFreq, frequencyCount);
-      if (fbin >= 0) hist[fbin * 101 + throttleBin] += Math.abs(freqReal[k] * scale);
+      hist[k * 101 + throttleBin] += Math.hypot(freqReal[k], freqImag[k]) * scale;
     }
   }
   const normalized = new Float64Array(hist.length);
@@ -351,14 +350,16 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
       smooth[f * 101 + thr] = sum;
     }
   }
-  const frequencyEdges = Float64Array.from({ length: frequencyCount + 1 }, (_, i) => i * 4 / (fftLength * (time[1] - time[0])));
+  const step = maxFreq / (frequencyCount - 1);
+  const frequencies = Float64Array.from({ length: frequencyCount }, (_, i) => i * step);
+  const analysis = analyzeResonances(hist, throttleCounts, step, frequencyCount);
   const throttleEdges = Float64Array.from({ length: 102 }, (_, i) => i * 100 / 101);
-  const limitMask = normalizedMask(Float64Array.from({ length: frequencyCount }, (_, i) => Math.min(100, Math.max(100 - 1e-9, frequencyEdges[i]))));
+  const limitMask = normalizedMask(Float64Array.from({ length: frequencyCount }, (_, i) => Math.min(100, Math.max(100 - 1e-9, frequencies[i]))));
   let max = 0;
   for (let f = 0; f < frequencyCount; f++) for (let thr = 0; thr < 101; thr++) max = Math.max(max, smooth[f * 101 + thr] * limitMask[f]);
   let histSum = 0;
   for (const value of hist) histSum += value;
-  return { hist, smooth, rows: frequencyCount, columns: 101, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
+  return { analysis, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, throttleEdges, throttleCounts, max, histSum };
 }
 
 function analyzeTrace(rows, index, header, axis, progressLabel) {
@@ -480,7 +481,7 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
   };
   postMessage({ type: 'progress', text: `${progressLabel}: response і noise спектри готові` });
   return {
-    name: axisName, p: pGain, samples, traceLimit,
+    name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
     hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
     responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
     lowResponse, highResponse, throttleResponse,
@@ -510,14 +511,14 @@ function calculateAutomaticLimits(traces) {
   const ref = traces[0];
   let maxMean = 0;
   for (let i = 0; i < ref.meanGyroSpectrum.length; i++) {
-    const freq = ref.noiseGyro.frequencyEdges[i];
+    const freq = ref.noiseGyro.frequencies[i];
     const clipped = Math.min(100, Math.max(100 - 1e-9, freq));
     if (clipped > 100 - 1e-9) maxMean = Math.max(maxMean, ...traces.map(trace => trace.meanGyroSpectrum[i]));
   }
   maxima[0] = maxima[0] === 1 ? 100 : maxima[0];
   maxima[1] = maxima[1] === 1 ? 100 : maxima[1];
   maxima[2] = maxima[2] === 1 ? 100 : maxima[2];
-  return [[1, maxima[0]], [1, maxima[1]], [1, maxima[2]], [0, maxMean * 1.5]];
+  return [[1, maxima[0]], [1, maxima[1]], [1, maxima[2]], [0, maxMean * 1.5 || 4]];
 }
 
 function summarizeSession(csvText, name, header) {
