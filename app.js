@@ -52,6 +52,53 @@ document.querySelector('#auto-limits').addEventListener('click', () => {
   renderNoise();
 });
 document.querySelector('#export-report').addEventListener('click', exportCurrentReport);
+const viewer = document.querySelector('#chart-viewer');
+const expandIcon = 'M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5';
+const collapseIcon = 'M4 9h5V4 M20 9h-5V4 M9 20v-5H4 M15 20v-5h5';
+
+for (const card of document.querySelectorAll('.chart-card')) {
+  const title = card.querySelector('.chart-title');
+  const name = title.querySelector('.chart-kicker').textContent;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'chart-expand';
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>';
+  title.append(button);
+
+  function setExpanded(expanded) {
+    button.title = expanded ? 'Згорнути графік (Esc)' : 'Розгорнути графік';
+    button.setAttribute('aria-label', button.title + ' · ' + name);
+    button.querySelector('path').setAttribute('d', expanded ? collapseIcon : expandIcon);
+  }
+  setExpanded(false);
+  button.addEventListener('click', () => {
+    if (viewer.open) {
+      viewer.close();
+      return;
+    }
+    // Move the live chart so its controls and cursor keep working.
+    const slot = document.createElement('div');
+    slot.className = card.className;
+    slot.style.height = card.getBoundingClientRect().height + 'px';
+    card.replaceWith(slot);
+    viewer.replaceChildren(card);
+    viewer.setAttribute('aria-label', name + ' · ' + AXIS_LABELS[axisIndex]);
+    setExpanded(true);
+    viewer.addEventListener('close', () => {
+      slot.replaceWith(card);
+      setExpanded(false);
+      button.focus({ preventScroll: true });
+      renderCharts();
+    }, { once: true });
+    viewer.showModal();
+    button.focus();
+    renderCharts();
+  });
+}
+viewer.addEventListener('click', event => {
+  if (event.target === viewer) viewer.close();
+});
 window.addEventListener('resize', () => { if (!results.classList.contains('hidden')) renderCharts(); });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js', { scope: '/', updateViaCache: 'none' }).catch(() => {}));
