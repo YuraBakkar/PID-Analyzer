@@ -371,6 +371,49 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow) {
   return { analysis, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
 }
 
+// Both spectra sum FFT magnitudes over identical windows. Compare only
+// matching frequency bins and, for moving peaks, matching throttle bands.
+function compareGyro(before, after, comparePeaks = true) {
+  const transmission = new Float64Array(after.rows).fill(NaN);
+  const attenuation = new Float64Array(after.rows).fill(NaN);
+  function ratio(row, band) {
+    let input = 0, output = 0;
+    for (let c = 0; c < after.columns; c++) {
+      if (band !== undefined && Math.floor((c + 0.5) * 20 / after.columns) !== band) continue;
+      const index = row * after.columns + c;
+      input += before.hist[index];
+      output += after.hist[index];
+    }
+    return input > 0 && output > 0 ? output / input : NaN;
+  }
+  for (let row = 0; row < after.rows; row++) {
+    transmission[row] = ratio(row);
+    attenuation[row] = -20 * Math.log10(transmission[row]);
+  }
+  if (!comparePeaks) return { transmission };
+  for (const peak of before.analysis?.peaks ?? []) {
+    const losses = [];
+    let matches = 0;
+    for (const point of peak.points) {
+      const row = Math.round(point.frequency / before.step);
+      const loss = -20 * Math.log10(ratio(row, point.band));
+      if (!Number.isFinite(loss)) continue;
+      losses.push(loss);
+      if (after.analysis?.peaks.some(track => track.points.some(p =>
+        p.band === point.band && Math.abs(p.frequency - point.frequency) <= Math.max(5, 2 * after.step)
+      ))) matches++;
+    }
+    if (losses.length < 3) continue;
+    losses.sort((a, b) => a - b);
+    const middle = Math.floor(losses.length / 2);
+    peak.comparison = {
+      db: (losses[middle] + losses[Math.floor((losses.length - 1) / 2)]) / 2,
+      matches: after.analysis ? matches : null, count: losses.length
+    };
+  }
+  return { transmission, attenuation };
+}
+
 function analyzeTrace(rows, index, header, axis, report) {
   // Relative costs of the response FFT, distributions and three noise FFTs.
   function stage(start, end, label) {
@@ -380,12 +423,17 @@ function analyzeTrace(rows, index, header, axis, report) {
   report(0, 'Підготовка сигналів');
   const axisName = AXES[axis], rcIndex = index[`rcCommand[${axis}]`];
   const pIndex = index[`axisP[${axis}]`], dIndex = index[`axisD[${axis}]`], iIndex = index[`axisI[${axis}]`];
-  const gyroPrefix = ['gyroADC', 'gyroData', 'gyroADCf', 'ugyroADC', 'gyroUnfilt', 'gyroRaw'].find(prefix => index[`${prefix}[${axis}]`] !== undefined);
+  const availableAxis = prefix => index[`${prefix}[${axis}]`] !== undefined;
+  const filteredPrefix = ['gyroADC', 'gyroData', 'gyroADCf'].find(availableAxis);
+  const rawPrefix = ['gyroUnfilt', 'ugyroADC', 'gyroRaw'].find(availableAxis);
+  const gyroPrefix = filteredPrefix || rawPrefix;
   if (!gyroPrefix) {
     const available = Object.keys(index).filter(name => /gyro/i.test(name));
     throw new Error(`У логу бракує gyro для ${axisName}. Доступні gyro-поля: ${available.join(', ') || 'немає'}.`);
   }
   const gyroIndex = index[`${gyroPrefix}[${axis}]`];
+  const rawIndex = index[`${rawPrefix}[${axis}]`];
+  const raw = filteredPrefix && rawPrefix ? new Float64Array(rows.length) : null;
   const debugIndex = index[`debug[${axis}]`];
   const throttleIndex = index['rcCommand[3]'];
   const timeIndex = index['time (us)'];
@@ -400,6 +448,7 @@ function analyzeTrace(rows, index, header, axis, report) {
     const row = rows[i];
     time[i] = row[timeIndex] * 1e-6;
     throttle[i] = ((row[throttleIndex] - 1000) / (maxThrottle - 1000)) * 100;
+    if (raw) raw[i] = row[rawIndex];
     gyro[i] = row[gyroIndex]; pterm[i] = pIndex === undefined ? 0 : row[pIndex];
     dterm[i] = dIndex === undefined ? 0 : row[dIndex];
     debug[i] = debugIndex === undefined ? 0 : row[debugIndex];
@@ -407,7 +456,9 @@ function analyzeTrace(rows, index, header, axis, report) {
     input[i] = gyro[i] + pterm[i] / (0.032029 * pGain);
     pidSum[i] = pterm[i] + integral + dterm[i];
   }
-  const equalized = equalize(time, [input, gyro, throttle, dterm, debug, pidSum]);
+  const signals = [input, gyro, throttle, dterm, debug, pidSum];
+  if (raw) signals.push(raw);
+  const equalized = equalize(time, signals);
   const t = equalized.time, [u, g, thr, d, dbg] = equalized.signals;
   if (t.length < 4) throw new Error(`У сесії лише ${t.length} коректних рядків; потрібно щонайменше 4 для аналізу ${axisName}.`);
   const dt = t[1] - t[0], rate = 1 / dt;
@@ -455,22 +506,18 @@ function analyzeTrace(rows, index, header, axis, report) {
   const lowResponse = weightedMode(deconvolved.responses, lowSelected, responseTime);
   const highResponse = high.some(Boolean) ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
   const noiseStarts = traceWindows({ time: t }, noiseFrameLength, 16);
-  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.69, 'Спектр Gyro'));
-  const noiseD = noiseSpectrum(t, thr, d, noiseStarts, noiseFrameLength, stage(0.69, 0.84, 'Спектр D-term'));
-  const noiseDebug = noiseSpectrum(t, thr, dbg, noiseStarts, noiseFrameLength, stage(0.84, 0.99, 'Спектр Debug'));
-  const filterTransmission = new Float64Array(noiseGyro.rows);
-  if (noiseDebug.histSum > 0) {
-    let weightSum = 0;
-    for (let b = 0; b < 101; b++) weightSum += Math.min(1, Math.max(0, noiseGyro.throttleCounts[b]));
-    for (let f = 0; f < noiseGyro.rows; f++) {
-      let gy = 0, db = 0;
-      for (let b = 0; b < 101; b++) {
-        const weight = Math.min(1, Math.max(0, noiseGyro.throttleCounts[b]));
-        gy += noiseGyro.hist[f * 101 + b] * weight; db += noiseDebug.hist[f * 101 + b] * weight;
-      }
-      filterTransmission[f] = db ? (gy / weightSum) / (db / weightSum) : Infinity;
-    }
-  }
+  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'));
+  const noiseRaw = raw
+    ? noiseSpectrum(t, thr, equalized.signals.at(-1), noiseStarts, noiseFrameLength, stage(0.66, 0.77, 'Gyro до фільтрів'))
+    : filteredPrefix ? null : noiseGyro;
+  const noiseD = noiseSpectrum(t, thr, d, noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'));
+  const noiseDebug = noiseSpectrum(t, thr, dbg, noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'));
+  // Arbitrary debug modes and raw ADC counts can use unrelated units.
+  const comparison = filteredPrefix && rawPrefix === 'gyroUnfilt' && noiseRaw.histSum > 0 && noiseGyro.histSum > 0
+    ? compareGyro(noiseRaw, noiseGyro) : null;
+  // Keep the legacy diagnostic ratio separately, without interpreting debug as gyro.
+  const filterTransmission = filteredPrefix && noiseDebug.histSum > 0
+    ? compareGyro(noiseDebug, noiseGyro, false).transmission : new Float64Array(noiseGyro.rows).fill(NaN);
   const meanGyroSpectrum = new Float64Array(noiseGyro.rows);
   for (let f = 0; f < noiseGyro.rows; f++) {
     let sum = 0;
@@ -502,7 +549,7 @@ function analyzeTrace(rows, index, header, axis, report) {
     hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
     responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
     lowResponse, highResponse, throttleResponse,
-    noiseGyro, noiseDebug, noiseD, filterTransmission, meanGyroSpectrum,
+    noiseGyro, noiseRaw, filteredPrefix, rawPrefix, noiseDebug, noiseD, comparison, filterTransmission, meanGyroSpectrum,
     throttleHistogram: histThrottle, throttleEdges: Float64Array.from({ length: 101 }, (_, i) => i),
     tpaPercent: /KISS|Raceflight/i.test(fw) ? 0 : (Number(header.tpa_breakpoint || 1000) - 1000) / 10,
     windows: windowsMeta,
@@ -521,7 +568,7 @@ function metadataForHeader(header) {
 function calculateAutomaticLimits(traces) {
   const maxima = [0, 0, 0, 0];
   for (const trace of traces) {
-    maxima[0] = Math.max(maxima[0], trace.noiseGyro.max + 1);
+    maxima[0] = Math.max(maxima[0], trace.noiseGyro.max + 1, (trace.noiseRaw?.max || 0) + 1);
     maxima[1] = Math.max(maxima[1], trace.noiseDebug.max + 1);
     maxima[2] = Math.max(maxima[2], trace.noiseD.max + 1);
   }

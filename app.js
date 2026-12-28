@@ -211,7 +211,7 @@ function drawChart(canvas, series, opts = {}) {
   const w = rect.width, h = rect.height, m = { l: 48, r: opts.rightMargin ?? 13, t: 10, b: 27 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
   const allX = series.flatMap(s => s.points.map(p => p[0])).filter(Number.isFinite);
   const allY = series.flatMap(s => s.points.map(p => p[1])).filter(Number.isFinite);
-  if (!allX.length) { ctx.fillStyle = '#819087'; ctx.font = '12px sans-serif'; ctx.fillText(opts.empty || 'Недостатньо сигналу для розрахунку', m.l, h / 2); return; }
+  if (!allX.length || !allY.length) { ctx.fillStyle = '#819087'; ctx.font = '12px sans-serif'; ctx.fillText(opts.empty || 'Недостатньо сигналу для розрахунку', m.l, h / 2); return; }
   const x0 = opts.xDomain?.[0] ?? Math.min(...allX), x1 = opts.xDomain?.[1] ?? Math.max(...allX);
   let y0 = opts.yDomain?.[0] ?? Math.min(...allY), y1 = opts.yDomain?.[1] ?? Math.max(...allY);
   if (y0 === y1) { y0 -= 1; y1 += 1; } const pad = (y1 - y0) * .06; if (!opts.yDomain) { y0 -= pad; y1 += pad; }
@@ -227,7 +227,7 @@ function drawChart(canvas, series, opts = {}) {
       ctx.lineTo(X(line.points.at(-1)[0]), Y(line.fillTo ?? 0)); ctx.closePath(); ctx.fillStyle = line.fillColor; ctx.fill();
     }
     ctx.beginPath(); ctx.strokeStyle = line.color; ctx.lineWidth = line.width || 1.5; let begun = false;
-    for (const [x, y] of line.points) { if (!Number.isFinite(x) || !Number.isFinite(y)) continue; if (!begun) { ctx.moveTo(X(x), Y(y)); begun = true; } else ctx.lineTo(X(x), Y(y)); }
+    for (const [x, y] of line.points) { if (!Number.isFinite(x) || !Number.isFinite(y)) { begun = false; continue; } if (!begun) { ctx.moveTo(X(x), Y(y)); begun = true; } else ctx.lineTo(X(x), Y(y)); }
     ctx.stroke();
   }
 }
@@ -273,7 +273,9 @@ function renderInsights() {
   const low = responseMetrics(trace.lowResponse, trace.responseTime);
   const high = responseMetrics(trace.highResponse, trace.responseTime);
   const responseItems = [];
-  if (selectedWindows < 10 || !low) {
+  if (trace.rawPrefix && !trace.filteredPrefix) {
+    responseItems.push(insightItem('caution', 'Доступний лише gyro до фільтрів', 'Відгук побудовано за ' + trace.rawPrefix + '. Для оцінки PID потрібен запис gyro після фільтрації.'));
+  } else if (selectedWindows < 10 || !low) {
     responseItems.push(insightItem('caution', 'Мало придатних вікон', `Є ${selectedWindows} придатних response-вікон. Цього недостатньо для висновку про P або D; потрібен лог із сильнішими рухами по цій осі.`));
   } else {
     responseItems.push(insightItem('info', 'Пізній відгук', `Low input: медіана на 300–450 ms — ${low.settled.toFixed(2)} при нормалізованому орієнтирі 1. Це опис виміряного відгуку, не готове значення PID.`));
@@ -310,18 +312,27 @@ function renderInsights() {
       ? `Достатньо даних лише в ${bands} діапазонах газу з 20. Для порівняння потрібно хоча б три.`
       : 'У межах 100–1000 Hz до половини частоти запису немає повторюваних піків за критеріями пошуку. Широкосмуговий шум може залишатися.'));
   }
-  if (fixed.length) noiseItems.push(insightItem('info', 'Стабільна частота · Static notch',
+  if (trace.filteredPrefix && fixed.length) noiseItems.push(insightItem('info', 'Стабільна частота · Static notch',
     `Близько ${fixed.map(p => p.frequency.toFixed(0)).join(', ')} Hz. Перевір кріплення, раму й пропелери. Якщо смуга повторюється в іншому логу, оціни потребу у вузькому статичному фільтрі.`));
-  if (moving.length) noiseItems.push(insightItem('info', 'Частота змінюється з газом',
+  if (trace.filteredPrefix && moving.length) noiseItems.push(insightItem('info', 'Частота змінюється з газом',
     `Діапазони ${moving.map(p => p.min.toFixed(0) + '–' + p.max.toFixed(0)).join(', ')} Hz. Зістав із телеметрією моторів для перевірки RPM filter. Для рухомих піків перевір також покриття Dynamic notch.`));
   if (peaks.length && !fixed.length && !moving.length) noiseItems.push(insightItem('caution', 'Невизначений характер піків', 'Запиши довші ділянки на різних рівнях газу перед вибором типу фільтра.'));
   if (!trace.noiseD.histSum) noiseItems.push(insightItem('caution', 'D-term недоступний',
     trace.hasDTrace ? 'Спектр порожній. Перевір запис D-term.' : 'На цій осі немає axisD. За одним gyro оцінити шум D-term неможливо.'));
   else noiseItems.push(insightItem('info', 'D-term', `Повторюваних піків на графіку — ${trace.noiseD.analysis.peaks.length}. Зістав їх із gyro на тих самих рівнях газу.`));
-  if (!trace.hasDebugTrace || !trace.noiseDebug.histSum) {
-    noiseItems.push(insightItem('caution', 'Filter transmission недоступний', `У debug немає придатного сигналу (debug_mode: ${session.metadata.debug_mode || 'не записаний'}). Для цього порівняння потрібен Blackbox debug log у відповідному режимі.`));
+  if (!trace.comparison) {
+    noiseItems.unshift(insightItem('caution', 'Ослаблення недоступне', missingPair(trace)));
   } else {
-    noiseItems.push(insightItem('good', 'Debug сигнал доступний', 'Filter transmission можна читати разом із gyro spectrum. Переконайся, що debug mode у header відповідає сигналу, який хочеш порівняти.'));
+    const measured = trace.noiseRaw.analysis?.peaks.filter(p => p.comparison) ?? [];
+    const persistent = measured.filter(p => p.comparison.matches >= 3);
+    const reduced = measured.filter(p => p.comparison.db >= 6);
+    const names = list => list.map(p => p.frequency.toFixed(0) + ' Hz').join(', ');
+    if (reduced.length) noiseItems.unshift(insightItem('good', 'Ослаблення від 6 dB',
+      `На частотах ${names(reduced)} медіанна амплітуда зменшилася приблизно вдвічі або більше. Перевір залишковий рівень на D-term.`));
+    if (persistent.length) noiseItems.unshift(insightItem('caution', 'Піки залишилися після фільтрації',
+      `${names(persistent)}. Збіг є щонайменше у трьох діапазонах газу. Перевір, чи повторюється він у наступному логу.`));
+    if (!persistent.length && !reduced.length) noiseItems.unshift(insightItem('info', 'Порівняння gyro',
+      'Обидва канали доступні. Наведи курсор на графік ослаблення для порівняння на вибраній частоті.'));
   }
   noiseItems.push(insightItem('hint', 'Перед зміною фільтрів', 'Зістав шум із частотою моторів і throttle, подивись на D-term та перевір температуру моторів. Не прибирай фільтри лише тому, що спектр здається чистим у короткій ділянці.'));
   noiseBox.innerHTML = noiseItems.join('');
@@ -334,7 +345,7 @@ function renderPeaks(canvas, plot) {
   const list = canvas.parentElement.querySelector('.peak-list');
   if (!list) return;
   list.replaceChildren();
-  if (!plot.histSum || !plot.analysis) return;
+  if (!plot?.histSum || !plot.analysis) return;
   const { bands, peaks } = plot.analysis;
   if (!peaks.length) list.textContent = bands < 3 ? 'Замало діапазонів газу' : 'Повторюваних піків не знайдено';
   peaks.forEach((peak, i) => {
@@ -350,6 +361,11 @@ function renderPeaks(canvas, plot) {
       `Амплітуда ×${peak.contrast.toFixed(1)} відносно фону`
     ];
     if (harmonic) metrics.push(`Можлива гармоніка ×${harmonic.multiple} від ${harmonic.base.toFixed(1)} Hz`);
+    if (peak.comparison) {
+      const { db, matches, count } = peak.comparison;
+      metrics.push(`Ослаблення ${db.toFixed(1)} dB · залишилося ${(100 * 10 ** (-db / 20)).toFixed(1)}% амплітуди`);
+      if (matches !== null) metrics.push(`Збіг із піками після фільтрації у ${matches}/${count} діапазонах газу`);
+    }
     item.append(title, metrics.join('\n'));
     list.append(item);
   });
@@ -428,9 +444,11 @@ function drawNoiseHeatmap(canvas, plot, bounds, empty, peakMarkers = []) {
   const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
   const m = { l: 50, r: 14, t: 12, b: 30 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
   ctx.fillStyle = '#111713'; ctx.fillRect(m.l, m.t, pw, ph);
-  if (!plot.rows || !plot.columns || !plot.histSum) {
+  if (!plot?.rows || !plot.columns || !plot.histSum) {
     ctx.fillStyle = '#d0b980'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(empty, m.l + pw / 2, m.t + ph / 2);
+    ctx.fillText(empty, w / 2, m.t + ph / 2, w - 16);
+    canvas.onpointerdown = canvas.onpointermove = canvas.onpointerleave = null;
+    return;
   } else {
     const frequencyMin = plot.frequencies[0];
     const frequencyMax = Math.min(1000, plot.frequencies.at(-1));
@@ -560,18 +578,79 @@ function drawResponseDensity(canvas, trace) {
 function renderNoise() {
   const session = sessions[sessionIndex], tr = session.traces[axisIndex];
   const configs = [
-    ['noise-gyro-chart', tr.noiseGyro, noiseBounds[0], 'No gyro trace found'],
-    ['noise-debug-chart', tr.noiseDebug, noiseBounds[1], `No debug trace. Set debug_mode to NOTCH or GYRO (${sessions[sessionIndex].metadata.debug_mode || 'not recorded'})`],
-    ['noise-d-chart', tr.noiseD, noiseBounds[2], 'No D-term trace found']
+    ['noise-raw-chart', tr.noiseRaw, noiseBounds[0], tr.rawPrefix ? 'Немає сигналу до фільтрів' : 'Канал gyroUnfilt відсутній'],
+    ['noise-gyro-chart', tr.filteredPrefix || !('filteredPrefix' in tr) ? tr.noiseGyro : null, noiseBounds[0], tr.filteredPrefix ? 'Немає сигналу після фільтрів' : 'Канал gyroADC відсутній'],
+    ['noise-debug-chart', tr.noiseDebug, noiseBounds[1], 'Немає сигналу Debug'],
+    ['noise-d-chart', tr.noiseD, noiseBounds[2], 'Немає сигналу D-term']
   ];
   for (const [id, plot, bounds, empty] of configs) {
     const canvas = document.getElementById(id);
-    drawNoiseHeatmap(canvas, plot, bounds, empty, plot.analysis?.peaks);
+    const source = id === 'noise-raw-chart' ? tr.rawPrefix : id === 'noise-gyro-chart' ? tr.filteredPrefix : null;
+    canvas.parentElement.querySelector('.chart-unit').textContent = source || (plot ? 'log color' : '—');
+    drawNoiseHeatmap(canvas, plot, bounds, empty, plot?.analysis?.peaks);
   }
   drawChart(document.querySelector('#noise-throttle-chart'), [{ points: tr.samples.map(point => [point[0], point[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: value => `${value.toFixed(0)}s`, formatY: value => `${Math.round(value)}` });
+  drawAttenuation(tr);
   drawFilterChart(document.querySelector('#filter-chart'), tr, noiseBounds[3]);
   drawThrottleHistogram(document.querySelector('#throttle-hist-chart'), tr);
   for (const [id, plot] of configs) renderPeaks(document.getElementById(id), plot);
+}
+
+function missingPair(trace) {
+  if (!('filteredPrefix' in trace)) return 'Онови сторінку й відкрий лог повторно для порівняння каналів.';
+  if (!trace.filteredPrefix) return 'Бракує gyroADC після фільтрації. За сигналом до фільтрів неможливо оцінити залишковий шум.';
+  if (!trace.rawPrefix) return 'Бракує gyroUnfilt. Для наступного логу ввімкни запис обох каналів gyro. Debug залежить від обраного режиму.';
+  if (trace.rawPrefix !== 'gyroUnfilt') return 'Масштаб ' + trace.rawPrefix + ' невідомий. Для порівняння потрібен gyroUnfilt.';
+  return 'Для порівняння бракує вікон із сигналом на обох каналах.';
+}
+
+function drawAttenuation(trace) {
+  const canvas = document.querySelector('#attenuation-chart');
+  const readout = document.querySelector('#loss-readout');
+  const { comparison, noiseGyro } = trace;
+  const points = comparison ? Array.from(comparison.attenuation, (db, i) => [noiseGyro.frequencies[i], db]) : [];
+  const values = points.map(point => point[1]).filter(Number.isFinite);
+  const maxHz = noiseGyro.frequencies.at(-1);
+  const yDomain = [Math.floor(Math.min(-1, ...values)), Math.ceil(Math.max(1, ...values))];
+  drawChart(canvas, [{ points, color: '#6ac582' }], {
+    yDomain, hlines: [0], rightMargin: 28, formatX: x => Math.round(x) + ' Hz',
+    empty: 'Немає парних даних gyro'
+  });
+  canvas.onpointermove = canvas.onpointerdown = canvas.onpointerleave = null;
+  if (!values.length) {
+    readout.textContent = missingPair(trace);
+    return;
+  }
+  const hint = 'Наведи курсор або торкнися графіка для вимірювання.';
+  readout.textContent = hint;
+  const context = canvas.getContext('2d');
+  const base = document.createElement('canvas');
+  base.width = canvas.width;
+  base.height = canvas.height;
+  base.getContext('2d').drawImage(canvas, 0, 0);
+  function clear() {
+    context.save();
+    context.resetTransform();
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(base, 0, 0);
+    context.restore();
+    readout.textContent = hint;
+  }
+  canvas.onpointerleave = event => { if (event.pointerType !== 'touch') clear(); };
+  canvas.onpointermove = canvas.onpointerdown = event => {
+    clear();
+    const rect = canvas.getBoundingClientRect();
+    const fraction = (event.clientX - rect.left - 48) / (rect.width - 48 - 28);
+    if (fraction < 0 || fraction > 1) return;
+    const i = Math.round(fraction * (points.length - 1));
+    const [hz, db] = points[i];
+    const x = 48 + hz / maxHz * (rect.width - 48 - 28);
+    context.fillStyle = '#b8f4c3';
+    context.fillRect(x, 10, 1, rect.height - 37);
+    readout.textContent = hz.toFixed(1) + ' Hz · ' + (Number.isFinite(db)
+      ? `${db.toFixed(1)} dB · ${(100 * comparison.transmission[i]).toFixed(1)}% початкової амплітуди`
+      : 'немає парних даних');
+  };
 }
 
 function drawFilterChart(canvas, trace, bounds) {
@@ -581,11 +660,14 @@ function drawFilterChart(canvas, trace, bounds) {
   const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, ctx = canvas.getContext('2d');
   const m = { l: 48, r: 35, t: 10, b: 27 }, pw = rect.width - m.l - m.r, ph = rect.height - m.t - m.b;
   const freqMax = trace.noiseGyro.frequencies.at(-1);
-  if (!trace.noiseDebug.histSum) return;
+  const transmission = trace.comparison?.transmission ?? (trace.filteredPrefix && trace.noiseDebug.histSum ? trace.filterTransmission : null);
+  canvas.parentElement.querySelector('h3').textContent = trace.comparison ? 'Спектр і пропускання фільтрів'
+    : transmission ? 'Спектр і відношення Gyro / Debug' : 'Середній спектр · ' + trace.gyroPrefix;
+  if (!transmission) return;
   ctx.strokeStyle = '#e9bc71'; ctx.lineWidth = 1.7; ctx.beginPath();
   let begun = false;
-  for (let i = 0; i < trace.filterTransmission.length; i++) {
-    const value = trace.filterTransmission[i];
+  for (let i = 0; i < transmission.length; i++) {
+    const value = transmission[i];
     if (!Number.isFinite(value)) { begun = false; continue; }
     const x = m.l + trace.noiseGyro.frequencies[i] / freqMax * pw;
     const y = m.t + (100 - Math.max(0, Math.min(100, value * 100))) / 100 * ph;
@@ -595,7 +677,7 @@ function drawFilterChart(canvas, trace, bounds) {
   ctx.font = '10px DM Mono, monospace'; ctx.fillStyle = '#7c8980'; ctx.textAlign = 'left';
   for (let i = 0; i <= 4; i++) ctx.fillText(`${100 - 25 * i}%`, rect.width - m.r + 3, m.t + ph * i / 4 + 3);
   ctx.fillStyle = '#7aa7ef'; ctx.fillRect(m.l + 5, m.t + 4, 8, 2); ctx.fillStyle = '#89968d'; ctx.fillText('gyro noise', m.l + 17, m.t + 8);
-  ctx.fillStyle = '#e9bc71'; ctx.fillRect(m.l + 86, m.t + 4, 8, 2); ctx.fillStyle = '#89968d'; ctx.fillText('transmission', m.l + 98, m.t + 8);
+  ctx.fillStyle = '#e9bc71'; ctx.fillRect(m.l + 86, m.t + 4, 8, 2); ctx.fillStyle = '#89968d'; ctx.fillText(trace.comparison ? 'transmission' : 'gyro / debug', m.l + 98, m.t + 8);
 }
 
 function drawThrottleHistogram(canvas, trace) {
@@ -629,7 +711,10 @@ function exportCurrentReport() {
     const charts = [...section.querySelectorAll('canvas')].filter(canvas => canvas.getBoundingClientRect().width > 0 && canvas.getBoundingClientRect().height > 0);
     const snapshots = charts.map(chart => {
       const copy = document.createElement('canvas'); copy.width = chart.width; copy.height = chart.height;
-      copy.getContext('2d').drawImage(chart, 0, 0); return copy;
+      copy.getContext('2d').drawImage(chart, 0, 0);
+      const card = chart.parentElement;
+      copy.title = card.querySelector('.chart-kicker').textContent + ' · ' + card.querySelector('h3').textContent;
+      return copy;
     });
     reports.push({ axis, charts: snapshots });
   }
@@ -639,14 +724,20 @@ function exportCurrentReport() {
   const width = Math.max(...reports.flatMap(report => report.charts.map(canvas => canvas.width)));
   const metadata = [...document.querySelectorAll('#metadata-grid .metadata-item')].map(item => [item.querySelector('span').textContent, item.querySelector('strong').textContent]);
   const metadataRows = Math.ceil(metadata.length / 2);
-  const height = reports.reduce((sum, report) => sum + 44 + report.charts.reduce((inner, canvas) => inner + canvas.height + 20, 0), 70) + 42 + metadataRows * 22;
+  const height = reports.reduce((sum, report) => sum + 44 + report.charts.reduce((inner, canvas) => inner + canvas.height + 36, 0), 70) + 42 + metadataRows * 22;
   const output = document.createElement('canvas'); output.width = width; output.height = height;
   const ctx = output.getContext('2d'); ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = '#e8eee9'; ctx.font = 'bold 26px sans-serif'; ctx.fillText(`${sessions[sessionIndex].sourceName} · ${sessions[sessionIndex].name} · ${currentView === 'noise-view' ? 'noise' : 'response'}`, 24, 42);
   let top = 70;
   for (const report of reports) {
     ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(AXIS_LABELS[report.axis], 24, top + 22); top += 40;
-    for (const chart of report.charts) { ctx.drawImage(chart, 0, top); top += chart.height + 20; }
+    for (const chart of report.charts) {
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillStyle = '#dce9de';
+      ctx.fillText(chart.title, 24, top + 14, width - 48);
+      ctx.drawImage(chart, 0, top + 22);
+      top += chart.height + 36;
+    }
   }
   ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText('Blackbox header', 24, top + 22); top += 42;
   ctx.font = '12px sans-serif';

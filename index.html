@@ -70,17 +70,24 @@
         </details>
         <div class="noise-controls">
           <div><strong>Noise plot limits</strong><span>Границі кольорових шкал, як у старому CLI</span></div>
-          <label>Gyro <input type="number" step="any" data-bound="0" value="1"> – <input type="number" step="any" data-bound="1" value="10.1"></label>
+          <label>Gyro до / після <input type="number" step="any" data-bound="0" value="1"> – <input type="number" step="any" data-bound="1" value="10.1"></label>
           <label>Debug <input type="number" step="any" data-bound="2" value="1"> – <input type="number" step="any" data-bound="3" value="100"></label>
           <label>D-term <input type="number" step="any" data-bound="4" value="1"> – <input type="number" step="any" data-bound="5" value="100"></label>
           <label>Gyro spectrum <input type="number" step="any" data-bound="6" value="0"> – <input type="number" step="any" data-bound="7" value="4"></label>
           <button id="auto-limits" type="button">Auto</button>
         </div>
         <div class="charts noise-charts">
-          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">GYRO NOISE</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-gyro-chart"></canvas><div class="peak-list"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">UNFILTERED GYRO</span><h3>До фільтрації</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-raw-chart"></canvas><div class="peak-list"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FILTERED GYRO</span><h3>Після фільтрації</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-gyro-chart"></canvas><div class="peak-list"></div></article>
+          <article class="chart-card wide">
+            <div class="chart-title"><div><span class="chart-kicker">FILTER ATTENUATION</span><h3>Ослаблення за частотою</h3></div><span class="chart-unit">dB</span></div>
+            <canvas id="attenuation-chart"></canvas>
+            <div id="loss-readout" class="footnote"></div>
+            <p class="footnote">Вище нуля амплітуда зменшилася, нижче — зросла. Крива охоплює всі рівні газу. Під графіком до фільтрації наведено медіану ослаблення вздовж кожного піка.</p>
+          </article>
           <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">DEBUG</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-debug-chart"></canvas><div class="peak-list"></div></article>
-          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">D-TERM</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-d-chart"></canvas><div class="peak-list"></div></article>
-          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FILTER TRANSMISSION</span><h3>Gyro noise and debug transmission</h3></div><span class="chart-unit">a.u. / %</span></div><canvas id="filter-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">D-TERM NOISE</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-d-chart"></canvas><div class="peak-list"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FILTER TRANSMISSION</span><h3>Середній спектр і пропускання</h3></div><span class="chart-unit">a.u. / %</span></div><canvas id="filter-chart"></canvas></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE TRACE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="noise-throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE DISTRIBUTION</span><h3>Usage across throttle</h3></div><span class="chart-unit">% of samples</span></div><canvas id="throttle-hist-chart"></canvas></article>
         </div>
