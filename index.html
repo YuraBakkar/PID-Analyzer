@@ -20,7 +20,7 @@
     </header>
 
     <section class="hero">
-      <div class="eyebrow"><span>BLACKBOX FLIGHT ANALYSIS</span><span class="version">WEB EDITION</span></div>
+      <div class="eyebrow"><span>BLACKBOX FLIGHT ANALYSIS</span><span class="version" id="app-version"></span></div>
       <h1>Побач, як налаштований<br><em>твій коптер.</em></h1>
       <p>Завантаж BBL лог — отримай step response, графіки осей і поведінку throttle в одному місці.</p>
     </section>
@@ -63,19 +63,20 @@
           <button id="auto-limits" type="button">Auto</button>
         </div>
         <div class="charts noise-charts">
-          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">GYRO NOISE</span><h3>Throttle × frequency</h3></div><span class="chart-unit">log color scale</span></div><canvas id="noise-gyro-chart"></canvas></article>
-          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">DEBUG</span><h3>Throttle × frequency</h3></div><span class="chart-unit">log color scale</span></div><canvas id="noise-debug-chart"></canvas></article>
-          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">D-TERM</span><h3>Throttle × frequency</h3></div><span class="chart-unit">log color scale</span></div><canvas id="noise-d-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">GYRO NOISE</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-gyro-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">DEBUG</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-debug-chart"></canvas></article>
+          <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">D-TERM</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-d-chart"></canvas></article>
           <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FILTER TRANSMISSION</span><h3>Gyro noise and debug transmission</h3></div><span class="chart-unit">a.u. / %</span></div><canvas id="filter-chart"></canvas></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE TRACE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="noise-throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE DISTRIBUTION</span><h3>Usage across throttle</h3></div><span class="chart-unit">% of samples</span></div><canvas id="throttle-hist-chart"></canvas></article>
         </div>
         <article class="metadata-card"><div class="chart-kicker">BLACKBOX HEADER</div><div id="metadata-grid" class="metadata-grid"></div></article>
-        <p class="footnote">Noise spectra use 0.3 s Hann windows and 16× overlap, with the final ~2 s excluded as in the original analyzer. Debug transmission is weighted by gyro throttle occupancy.</p>
+        <p class="footnote">Частота по горизонталі, throttle по вертикалі; наведи курсор, щоб побачити частоту, throttle та рівень спектра. Кандидати частот — підказка для перевірки, не готові значення фільтра. Noise spectra use 0.3 s Hann windows and 16× overlap; останні приблизно 2 s відкидаються.</p>
       </section>
     </section>
     <footer><span>PID Analyzer · BBL обробляється на цьому пристрої</span><a href="https://github.com/betaflight/blackbox-tools">Decoder: blackbox-tools</a></footer>
   </main>
-  <script src="/app.js?v=9"></script>
+  <script src="/version.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

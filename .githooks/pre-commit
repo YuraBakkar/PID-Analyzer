@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+# Derive from HEAD so a cancelled commit never increments twice.
+previous=$(git show HEAD:version.js 2>/dev/null || echo "const APP_VERSION = '1.0.2';")
+version=$(printf '%s\n' "$previous" | sed -n "s/^const APP_VERSION = '\([0-9]*\.[0-9]*\.[0-9]*\)';$/\1/p")
+if [ -z "$version" ]; then
+  echo "Cannot read APP_VERSION from HEAD." >&2
+  exit 1
+fi
+next="${version%.*}.$((${version##*.} + 1))"
+line="const APP_VERSION = '$next';"
+current=$(cat version.js)
+if [ "$current" != "$previous" ] && [ "$current" != "$line" ]; then
+  echo "Unexpected edits in version.js. Expected $version or $next." >&2
+  exit 1
+fi
+printf '%s\n' "$line" > version.js
+git add -- version.js

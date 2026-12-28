@@ -1,9 +1,11 @@
-const CACHE_NAME = 'pid-analyzer-shell-v9';
+importScripts('/version.js');
+const CACHE_NAME = `pid-analyzer-shell-v${APP_VERSION}`;
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
-  '/app.js?v=9',
+  '/version.js',
+  '/app.js',
   '/decoder-worker.js',
   '/wasm/blackbox-decoder.js',
   '/wasm/blackbox-decoder.wasm',
@@ -13,7 +15,8 @@ const APP_SHELL = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()));
+  const requests = APP_SHELL.map(path => new Request(path, { cache: 'reload' }));
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(requests)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {

@@ -2,6 +2,10 @@
 
 Статичний браузерний web app для Betaflight `.BBL` логів. BBL декодується на пристрої користувача через `blackbox_decode`, зібраний у WebAssembly. Файл не надсилається на backend; Node.js сервер для роботи застосунку не потрібен.
 
+## Версія застосунку
+
+Інтерфейс і кеш PWA використовують `APP_VERSION` із `version.js`. Після клонування один раз виконай `git config --local core.hooksPath .githooks`. Хук `pre-commit` автоматично додає 1 до третього числа версії з попереднього коміту й включає файл у коміт. Повторна спроба після скасування коміту дає ту саму версію.
+
 ## Збірка decoder’а
 
 Потрібні Git та Emscripten SDK. Скрипт спершу шукає `emcc` у `PATH`, потім перевіряє стандартні шляхи, зокрема `../emsdk/emsdk_env.sh` відносно папки проєкту. Якщо SDK встановлений в іншому місці, активуй його в поточному терміналі й запусти збірку:
@@ -40,7 +44,7 @@ Web app читає `.BBL`, декодує його офіційним `blackbox_
 Для кожної сесії доступні roll, pitch і yaw та два звіти:
 
 - **PID response:** gyro і PID loop input, throttle trace з TPA breakpoint, response по throttle або по часу логу, зважений low/high step response із розподілом вікон, лічильники вікон та оцінка якості.
-- **Noise & filters:** gyro, debug і D-term спектри за throttle, gyro noise із filter transmission, throttle trace і throttle distribution, Blackbox header та налаштування фільтрів.
+- **Noise & filters:** gyro, debug і D-term спектри з частотою по горизонталі та throttle по вертикалі, зчитування частоти під курсором, кандидати вузьких піків, gyro noise із filter transmission, throttle trace/distribution, Blackbox header та налаштування фільтрів.
 - Керовані межі шкал спектрів і кнопка `Auto`, яка підбирає межі за даними сесії.
 - PNG експорт активного звіту одразу для всіх трьох осей.
 
