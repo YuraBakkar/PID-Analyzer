@@ -1,5 +1,6 @@
 // Betaflight Blackbox. All metrics use full-rate data, plots retain a preview.
 export function isDLowpass(header) {
+  if (header.fwType === 'INAV') return false;
   return header.debug_mode === 'D_LPF' ||
     (header.debug_mode === '63' && /Betaflight (4\.[345]|2025\.12|2026\.6)\./i.test(header.version));
 }

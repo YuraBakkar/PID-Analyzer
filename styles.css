@@ -54,4 +54,4 @@ html:has(#chart-viewer[open]){overflow:hidden}
 #filter-settings strong{display:block;color:var(--green);font-size:11px}
 .filter-note{color:#aab9ad;font-size:12px;line-height:1.55;margin:12px 0 0}
 #noise-details .insight-list{margin-top:12px}
-.ardupilot .bf-only,.no-throttle .chart-card:has(#throttle-chart,#noise-throttle-chart,#throttle-hist-chart){display:none}
+.inav .bf-only,.ardupilot .bf-only,.no-throttle .chart-card:has(#throttle-chart,#noise-throttle-chart,#throttle-hist-chart){display:none}

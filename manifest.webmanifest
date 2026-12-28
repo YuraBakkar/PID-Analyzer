@@ -2,7 +2,7 @@
   "id": "/",
   "name": "PID Analyzer",
   "short_name": "PID Analyzer",
-  "description": "Локальний аналіз логів Betaflight BBL та ArduPilot BIN",
+  "description": "Локальний аналіз логів Betaflight, INAV Blackbox та ArduPilot DataFlash",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

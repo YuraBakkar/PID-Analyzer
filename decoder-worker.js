@@ -1,3 +1,4 @@
+import { isInav, describeInav, inavRecommendations } from '/inav.js';
 import { decodeArduPilot, imuWindows, pidChannels, recommendations } from '/ardupilot.js';
 import { filterRecommendations } from '/filters.js';
 import { performanceReport, motors, isDLowpass } from '/performance.js';
@@ -29,12 +30,13 @@ function parseCsv(text) {
 function parseHeaderBlocks(bytes) {
   const text = new TextDecoder('latin1').decode(bytes);
   const mappings = [
-    ...['dyn_notch_min_hz', 'dyn_notch_max_hz', 'dyn_notch_count', 'dyn_notch_q',
+    ...['dynamicGyroNotchQ', 'dynamicGyroNotchMinHz', 'rpm_gyro_filter_enabled',
+      'rpm_gyro_harmonics', 'rpm_gyro_min_hz', 'rpm_gyro_q', 'dyn_notch_min_hz', 'dyn_notch_max_hz', 'dyn_notch_count', 'dyn_notch_q',
       'rpm_filter_harmonics', 'rpm_filter_min_hz', 'dshot_bidir',
       'gyro_lpf1_dyn_hz', 'gyro_lpf2_static_hz', 'dterm_lpf1_dyn_hz', 'dterm_lpf2_static_hz'
     ].map(key => [[key + ':'], key]),
     [['motorOutput:'], 'motorOutput'], [['blackbox_high_resolution:'], 'highResolution'],
-    [['dynThrPID:'], 'dynThrottle'], [['Craft name:'], 'craftName'], [['Firmware type:'], 'fwType'],
+    [['dynThrPID:', 'tpa_rate:'], 'dynThrottle'], [['Craft name:'], 'craftName'], [['Firmware type:'], 'fwType'],
     [['Firmware revision:'], 'version'], [['Firmware date:'], 'date'],
     [['rcRate:', 'rc_rate:'], 'rcRate'], [['rcExpo:', 'rc_expo:'], 'rcExpo'],
     [['rcYawExpo:', 'rc_expo_yaw:'], 'rcYawExpo'], [['rcYawRate:', 'rc_rate_yaw:'], 'rcYawRate'],
@@ -45,7 +47,7 @@ function parseHeaderBlocks(bytes) {
     [['vbat_pid_compensation:', 'vbat_pid_gain:'], 'vbatComp'], [['gyro_lpf:'], 'gyro_lpf'],
     [['gyro_lowpass_type:'], 'gyro_lowpass_type'], [['gyro_lowpass_hz:', 'gyro_lpf_hz:', 'gyro_lpf1_static_hz:'], 'gyro_lowpass_hz'],
     [['gyro_notch_hz:'], 'gyro_notch_hz'], [['gyro_notch_cutoff:'], 'gyro_notch_cutoff'],
-    [['dterm_filter_type:'], 'dterm_filter_type'], [['dterm_lpf_hz:', 'dterm_lpf1_static_hz:'], 'dterm_lpf_hz'],
+    [['dterm_filter_type:', 'dterm_lpf_type:'], 'dterm_filter_type'], [['dterm_lpf_hz:', 'dterm_lpf1_static_hz:'], 'dterm_lpf_hz'],
     [['yaw_lpf_hz:'], 'yaw_lpf_hz'], [['dterm_notch_hz:'], 'dterm_notch_hz'],
     [['dterm_notch_cutoff:'], 'dterm_notch_cutoff'], [['debug_mode:'], 'debug_mode']
   ];
@@ -428,7 +430,9 @@ function analyzeTrace(rows, index, header, axis, report) {
     return fraction => report(start + fraction * (end - start), label);
   }
   report(0, 'Підготовка сигналів');
-  const axisName = AXES[axis], targetIndex = index[`setpoint[${axis}]`];
+  const inav = header.fwType === 'INAV';
+  const target = inav && index[`axisRate[${axis}]`] !== undefined ? 'axisRate' : 'setpoint';
+  const axisName = AXES[axis], targetIndex = index[`${target}[${axis}]`];
   const pIndex = index[`axisP[${axis}]`], dIndex = index[`axisD[${axis}]`], iIndex = index[`axisI[${axis}]`];
   const availableAxis = prefix => index[`${prefix}[${axis}]`] !== undefined;
   const filteredPrefix = ['gyroADC', 'gyroData', 'gyroADCf'].find(availableAxis);
@@ -444,6 +448,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   const debugIndex = index[`debug[${axis}]`];
   const throttleIndex = index['rcCommand[3]'];
   const timeIndex = index['time (us)'];
+  const minThrottle = inav ? Number(header.minThrottle) || 1000 : 1000;
   const maxThrottle = Number(header.maxThrottle) || 2000;
   const fw = header.fwType || '';
   const pGain = /KISS|Raceflight/i.test(fw) ? 1 : Number((header[`${axisName}PID`] || '').split(',')[0]);
@@ -451,7 +456,9 @@ function analyzeTrace(rows, index, header, axis, report) {
   const targetRecorded = targetIndex !== undefined && rows.every(row => Number.isFinite(row[targetIndex]));
   const pRecorded = pIndex !== undefined && rows.every(row => Number.isFinite(row[pIndex]));
   const ardu = header.fwType === 'ArduPilot';
-  const source = ardu ? (targetRecorded ? header.source : null) : targetRecorded ? 'setpoint' : filteredPrefix && pRecorded && pGain > 0 ? 'P' : null;
+  // Betaflight's proportional gain conversion does not apply to INAV.
+  const source = targetRecorded ? (ardu ? header.source : target)
+    : !ardu && !inav && filteredPrefix && pRecorded && pGain > 0 ? 'P' : null;
   const mixerIndex = index['setpoint[3]'];
   const throttle = new Float64Array(rows.length), time = new Float64Array(rows.length);
   const gyro = new Float64Array(rows.length), pterm = new Float64Array(rows.length), dterm = new Float64Array(rows.length), debug = new Float64Array(rows.length);
@@ -459,7 +466,8 @@ function analyzeTrace(rows, index, header, axis, report) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     time[i] = row[timeIndex] * 1e-6;
-    throttle[i] = throttleIndex === undefined ? (row[mixerIndex] || 0) / 10 : ((row[throttleIndex] / scale - 1000) / (maxThrottle - 1000)) * 100;
+    throttle[i] = throttleIndex === undefined ? (row[mixerIndex] || 0) / 10 : ((row[throttleIndex] / scale - minThrottle) / Math.max(1,maxThrottle - minThrottle)) * 100;
+    if (inav) throttle[i] = Math.min(100,Math.max(0,throttle[i]));
     if (raw) raw[i] = row[rawIndex] / scale;
     gyro[i] = row[gyroIndex] / scale; pterm[i] = pIndex === undefined ? 0 : row[pIndex];
     dterm[i] = dIndex === undefined ? 0 : row[dIndex];
@@ -471,7 +479,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   }
   const signals = [input, gyro, throttle, dterm, debug, pidSum];
   if (raw) signals.push(raw);
-  if (ardu) {
+  if (ardu || inav) {
     const offset = time[0];
     for (let i = 0; i < time.length; i++) time[i] -= offset;
   }
@@ -480,9 +488,9 @@ function analyzeTrace(rows, index, header, axis, report) {
   if (t.length < 4) throw new Error(`У сесії лише ${t.length} коректних рядків; потрібно щонайменше 4 для аналізу ${axisName}.`);
   const dt = t[1] - t[0], rate = 1 / dt;
   const frameLength = Math.floor(rate), responseLength = Math.floor(0.5 * rate);
-  const noiseFrameLength = Math.max(ardu ? 3 : 0, Math.floor(0.3 * rate));
+  const noiseFrameLength = Math.max(ardu || inav ? 3 : 0, Math.floor(0.3 * rate));
   if (frameLength < 2 || noiseFrameLength < 2 || responseLength < 2) throw new Error(`Частота семплів надто низька для ${axisName}.`);
-  const starts = ardu && (rate < 50 || !source) ? [] : traceWindows({ time: t }, frameLength, 16);
+  const starts = (ardu || inav) && (rate < 50 || !source) ? [] : traceWindows({ time: t }, frameLength, 16);
   const responseTime = Float64Array.from({ length: responseLength }, (_, i) => i * dt);
   const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt, stage(0.02, 0.46, 'Розрахунок відгуку'));
   const maxThrottleWindow = new Float64Array(starts.length);
@@ -522,18 +530,19 @@ function analyzeTrace(rows, index, header, axis, report) {
   report(0.50, 'Розподіл відгуків');
   const lowResponse = weightedMode(deconvolved.responses, lowSelected, responseTime);
   const highResponse = high.some(Boolean) ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
-  const noiseStarts = ardu && (rate < 50 || !source) ? [] : traceWindows({ time: t }, noiseFrameLength, 16);
+  const noiseStarts = (ardu && !source) || ((ardu || inav) && rate < 50)
+    ? [] : traceWindows({ time: t }, noiseFrameLength, 16);
   const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'), ardu ? 0 : undefined);
   const noiseRaw = raw
     ? noiseSpectrum(t, thr, equalized.signals.at(-1), noiseStarts, noiseFrameLength, stage(0.66, 0.77, 'Gyro до фільтрів'))
     : filteredPrefix ? null : noiseGyro;
-  const noiseD = noiseSpectrum(t, thr, d, ardu && dIndex === undefined ? [] : noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'), ardu ? 0 : undefined);
-  const noiseDebug = noiseSpectrum(t, thr, dbg, ardu ? [] : noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'));
+  const noiseD = noiseSpectrum(t, thr, d, (ardu || inav) && dIndex === undefined ? [] : noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'), ardu ? 0 : undefined);
+  const noiseDebug = noiseSpectrum(t, thr, dbg, ardu || (inav && debugIndex === undefined) ? [] : noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'));
   // Arbitrary debug modes and raw ADC counts can use unrelated units.
-  const comparison = filteredPrefix && rawPrefix === 'gyroUnfilt' && noiseRaw.histSum > 0 && noiseGyro.histSum > 0
+  const comparison = filteredPrefix && (rawPrefix === 'gyroUnfilt' || (inav && rawPrefix === 'gyroRaw')) && noiseRaw.histSum > 0 && noiseGyro.histSum > 0
     ? compareGyro(noiseRaw, noiseGyro) : null;
   // Keep the legacy diagnostic ratio separately, without interpreting debug as gyro.
-  const filterTransmission = !isDLowpass(header) && filteredPrefix && noiseDebug.histSum > 0
+  const filterTransmission = !inav && !isDLowpass(header) && filteredPrefix && noiseDebug.histSum > 0
     ? compareGyro(noiseDebug, noiseGyro, false).transmission : new Float64Array(noiseGyro.rows).fill(NaN);
   const meanGyroSpectrum = meanSpectrum(noiseGyro);
   const histThrottle = histogram1d(thr, 100, 0, 100);
@@ -557,7 +566,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   };
   const performanceData = performanceReport(rows, index, header, axis, time, input, gyro, source, filteredPrefix,
     windowsMeta.low >= 10 && (!ardu || rate >= 50) ? lowResponse : null, responseTime);
-  if ((!ardu || rate > 200) && source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
+  if (((!ardu && !inav) || rate > 200) && source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
     const error = Float64Array.from(u, (value, i) => value - g[i]);
     const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'), ardu ? 0 : undefined);
     performanceData.errorPeak = spectrum.analysis?.peaks[0]?.frequency;
@@ -570,7 +579,9 @@ function analyzeTrace(rows, index, header, axis, report) {
     lowResponse, highResponse, throttleResponse,
     noiseGyro, noiseRaw, filteredPrefix, rawPrefix, noiseDebug, noiseD, comparison, filterTransmission, meanGyroSpectrum,
     throttleHistogram: histThrottle, throttleEdges: Float64Array.from({ length: 101 }, (_, i) => i),
-    tpaPercent: /KISS|Raceflight/i.test(fw) ? 0 : (Number(header.tpa_breakpoint || 1000) - 1000) / 10,
+    tpaPercent: inav ? (header.tpa_breakpoint && Number(header.dynThrottle) > 0 ?
+      100 * (Number(header.tpa_breakpoint) - minThrottle) / Math.max(1,maxThrottle - minThrottle) : null)
+      : /KISS|Raceflight/i.test(fw) ? 0 : (Number(header.tpa_breakpoint || 1000) - 1000) / 10,
     windows: windowsMeta,
     quality: Float64Array.from(quality),
     sampleRate: rate,
@@ -606,12 +617,14 @@ function calculateAutomaticLimits(traces) {
 
 function summarizeSession(csvText, name, header, report) {
   const csv = parseCsv(csvText), metadata = metadataForHeader(header);
+  const inav = isInav(metadata);
+  if (inav) describeInav(metadata, csv.index);
   const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i,
     (fraction, label) => report(0.04 + 0.96 * (i + fraction) / AXES.length, `${axis} · ${label}`)));
-  for (const trace of traces) trace.filters = filterRecommendations(trace, metadata);
+  for (const trace of traces) trace.filters = inav ? inavRecommendations(trace, metadata) : filterRecommendations(trace, metadata);
   const time = traces[0];
   return {
-    name, metadata, duration: time.timeEnd - time.timeStart,
+    name: inav ? 'INAV · ' + name : name, metadata, duration: time.timeEnd - time.timeStart,
     sampleRate: Math.round(time.sampleRate), rows: csv.rows.length,
     motors: motors(csv.rows, csv.index, metadata), traces, automaticLimits: calculateAutomaticLimits(traces)
   };
@@ -663,14 +676,8 @@ function analyzeDataFlash(bytes,report) {
   return {sessions:[session],failures:warnings};
 }
 
-let decoderPromise;
-function getDecoder() {
-  if (!decoderPromise) decoderPromise = createBlackboxDecoder({ print: () => {}, printErr: message => postMessage({ type: 'log', text: message }) });
-  return decoderPromise;
-}
-
 async function analyzeFile(file) {
-  if (!/\.(bbl|bin)$/i.test(file.name)) throw new Error('Потрібен файл .BBL або .BIN.');
+  if (!/\.(bbl|bfl|txt|bin)$/i.test(file.name)) throw new Error('Потрібен Blackbox (.BBL, .BFL, .TXT) або DataFlash (.BIN).');
   let lastSent = -Infinity, lastText;
   function report(fraction, text) {
     const now = performance.now();
@@ -690,16 +697,19 @@ async function analyzeFile(file) {
     postMessage({type:'done',name:file.name,...data});
     return;
   }
-  const module = await getDecoder();
-  report(0.03, 'Читання BBL…');
+  report(0.03, 'Читання Blackbox…');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const headers = parseHeaderBlocks(bytes);
+  if (!headers.length) throw new Error('Не знайдено заголовка Blackbox. Вибери оригінальний бінарний лог INAV або Betaflight.');
+  const inav = headers.some(isInav);
+  const createDecoder = inav ? (await import('/wasm/inav-decoder.js')).default : createBlackboxDecoder;
+  const module = await createDecoder({ print: () => {}, printErr: message => postMessage({ type: 'log', text: message }) });
   module.FS.writeFile('/flight.BBL', bytes);
-  report(0.06, 'Декодування BBL…');
+  report(0.06, inav ? 'Декодування INAV…' : 'Декодування Blackbox…');
   try { module.callMain(['/flight.BBL']); }
   catch (error) { if (!(error?.name === 'ExitStatus' && error.status === 0)) throw error; }
   const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name)).sort();
-  if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому BBL.');
+  if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому логу Blackbox.');
   const sessions = [], failures = [];
   const sizes = names.map(name => Math.max(1, module.FS.stat('/' + name).size));
   const totalSize = sizes.reduce((sum, size) => sum + size, 0);
@@ -726,5 +736,5 @@ async function analyzeFile(file) {
 
 onmessage = async event => {
   try { await analyzeFile(event.data.file); }
-  catch (error) { postMessage({ type: 'error', message: error?.message || 'Помилка аналізу BBL.' }); }
+  catch (error) { postMessage({ type: 'error', message: error?.message || 'Помилка аналізу логу.' }); }
 };
