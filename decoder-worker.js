@@ -281,12 +281,13 @@ function traceWindows(data, frameLength, overlap) {
   return starts.map(start => ({ start, end: start + frameLength }));
 }
 
-function deconvolveWindows(input, gyro, time, windows, frameLength, responseLength, dt) {
+function deconvolveWindows(input, gyro, time, windows, frameLength, responseLength, dt, onWindow) {
   const fftLength = frameLength + (1024 - (frameLength % 1024));
   const sn = wienerSn(fftLength, dt, 25);
   const win = hann(frameLength), responses = new Float64Array(windows.length * responseLength);
   const maxInput = new Float64Array(windows.length), maxThrottle = new Float64Array(windows.length), avgTime = new Float64Array(windows.length), avgInput = new Float64Array(windows.length);
   for (let w = 0; w < windows.length; w++) {
+    onWindow(w / windows.length);
     const { start } = windows[w];
     const hr = new Float64Array(fftLength), hi = new Float64Array(fftLength), gr = new Float64Array(fftLength), gi = new Float64Array(fftLength);
     let thrMax = 0, inputAbs = 0, inputPeak = 0, timeSum = 0;
@@ -313,7 +314,7 @@ function deconvolveWindows(input, gyro, time, windows, frameLength, responseLeng
   return { responses, maxInput, maxThrottle, avgTime, avgInput };
 }
 
-function noiseSpectrum(time, throttle, signal, windows, frameLength) {
+function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow) {
   const trim = Math.floor(16 * 2 / 0.3);
   const active = windows.slice(0, Math.max(0, windows.length - trim));
   const fftLength = frameLength + (1024 - frameLength % 1024);
@@ -322,7 +323,8 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
   const throttleCounts = new Float64Array(101);
   const hist = new Float64Array(frequencyCount * 101);
   const maxFreq = 1 / (2 * (time[1] - time[0]));
-  for (const { start } of active) {
+  for (const [i, { start }] of active.entries()) {
+    onWindow(i / active.length);
     const real = new Float64Array(fftLength), imag = new Float64Array(fftLength);
     let maxThr = 0;
     for (let i = 0; i < frameLength; i++) {
@@ -369,7 +371,13 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
   return { analysis, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
 }
 
-function analyzeTrace(rows, index, header, axis, progressLabel) {
+function analyzeTrace(rows, index, header, axis, report) {
+  // Relative costs of the response FFT, distributions and three noise FFTs.
+  function stage(start, end, label) {
+    report(start, label);
+    return fraction => report(start + fraction * (end - start), label);
+  }
+  report(0, 'Підготовка сигналів');
   const axisName = AXES[axis], rcIndex = index[`rcCommand[${axis}]`];
   const pIndex = index[`axisP[${axis}]`], dIndex = index[`axisD[${axis}]`], iIndex = index[`axisI[${axis}]`];
   const gyroPrefix = ['gyroADC', 'gyroData', 'gyroADCf', 'ugyroADC', 'gyroUnfilt', 'gyroRaw'].find(prefix => index[`${prefix}[${axis}]`] !== undefined);
@@ -408,7 +416,7 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
   if (frameLength < 2 || noiseFrameLength < 2 || responseLength < 2) throw new Error(`Частота семплів надто низька для ${axisName}.`);
   const starts = traceWindows({ time: t }, frameLength, 16);
   const responseTime = Float64Array.from({ length: responseLength }, (_, i) => i * dt);
-  const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt);
+  const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt, stage(0.02, 0.46, 'Розрахунок відгуку'));
   const maxThrottleWindow = new Float64Array(starts.length);
   const responseMaxInput = deconvolved.maxInput;
   for (let w = 0; w < starts.length; w++) {
@@ -429,6 +437,7 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
   if (highCount < 10) high.fill(0);
   if (eligibleCount < 10) toolow.fill(0);
   const fullSelected = Uint8Array.from(toolow, value => value);
+  report(0.46, 'Оцінка якості відгуку');
   const full = weightedMode(deconvolved.responses, fullSelected, responseTime);
   const deviations = new Float64Array(starts.length);
   for (let w = 0; w < starts.length; w++) {
@@ -442,12 +451,13 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
   const throttleResponse = makeThrottleResponse(maxThrottleWindow, toolow, quality, deconvolved.responses, responseTime);
   const lowSelected = new Uint8Array(starts.length), highSelected = new Uint8Array(starts.length);
   for (let w = 0; w < starts.length; w++) { lowSelected[w] = low[w] * toolow[w]; highSelected[w] = high[w] * toolow[w]; }
+  report(0.50, 'Розподіл відгуків');
   const lowResponse = weightedMode(deconvolved.responses, lowSelected, responseTime);
   const highResponse = high.some(Boolean) ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
   const noiseStarts = traceWindows({ time: t }, noiseFrameLength, 16);
-  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength);
-  const noiseD = noiseSpectrum(t, thr, d, noiseStarts, noiseFrameLength);
-  const noiseDebug = noiseSpectrum(t, thr, dbg, noiseStarts, noiseFrameLength);
+  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.69, 'Спектр Gyro'));
+  const noiseD = noiseSpectrum(t, thr, d, noiseStarts, noiseFrameLength, stage(0.69, 0.84, 'Спектр D-term'));
+  const noiseDebug = noiseSpectrum(t, thr, dbg, noiseStarts, noiseFrameLength, stage(0.84, 0.99, 'Спектр Debug'));
   const filterTransmission = new Float64Array(noiseGyro.rows);
   if (noiseDebug.histSum > 0) {
     let weightSum = 0;
@@ -486,7 +496,7 @@ function analyzeTrace(rows, index, header, axis, progressLabel) {
     avgInput: deconvolved.avgInput,
     avgTime: deconvolved.avgTime
   };
-  postMessage({ type: 'progress', text: `${progressLabel}: response і noise спектри готові` });
+  report(1, 'Готово');
   return {
     name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
     hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
@@ -528,9 +538,10 @@ function calculateAutomaticLimits(traces) {
   return [[1, maxima[0]], [1, maxima[1]], [1, maxima[2]], [0, maxMean * 1.5 || 4]];
 }
 
-function summarizeSession(csvText, name, header) {
+function summarizeSession(csvText, name, header, report) {
   const csv = parseCsv(csvText), metadata = metadataForHeader(header);
-  const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i, axis));
+  const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i,
+    (fraction, label) => report(0.04 + 0.96 * (i + fraction) / AXES.length, `${axis} · ${label}`)));
   const time = traces[0];
   return {
     name, metadata, duration: time.timeEnd - time.timeStart,
@@ -547,32 +558,50 @@ function getDecoder() {
 
 async function analyzeFile(file) {
   if (!/\.bbl$/i.test(file.name)) throw new Error('Потрібен файл із розширенням .BBL.');
-  postMessage({ type: 'progress', text: 'Завантажую WebAssembly decoder…' });
+  let lastSent = -Infinity, lastText;
+  function report(fraction, text) {
+    const now = performance.now();
+    if (text === lastText && now - lastSent < 100) return;
+    lastText = text;
+    lastSent = now;
+    postMessage({ type: 'progress', fraction, text });
+  }
+  report(0.01, 'Завантаження декодера…');
   try {
     ({ analyzeResonances } = await import('/resonances.js'));
   } catch (error) {
     console.error('Could not load resonance analysis', error);
   }
   const module = await getDecoder();
-  postMessage({ type: 'progress', text: 'Декодую BBL у браузері…' });
+  report(0.03, 'Читання BBL…');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const headers = parseHeaderBlocks(bytes);
   module.FS.writeFile('/flight.BBL', bytes);
+  report(0.06, 'Декодування BBL…');
   try { module.callMain(['/flight.BBL']); }
   catch (error) { if (!(error?.name === 'ExitStatus' && error.status === 0)) throw error; }
   const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name)).sort();
   if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому BBL.');
   const sessions = [], failures = [];
+  const sizes = names.map(name => Math.max(1, module.FS.stat('/' + name).size));
+  const totalSize = sizes.reduce((sum, size) => sum + size, 0);
+  let processed = 0;
   for (let i = 0; i < names.length; i++) {
-    postMessage({ type: 'progress', text: `Рахую звіти для сесії ${i + 1} з ${names.length}…` });
+    const sessionProgress = (fraction, label) => report(
+      0.12 + 0.87 * (processed + sizes[i] * fraction) / totalSize,
+      `Сесія ${i + 1} з ${names.length} · ${label}`
+    );
+    sessionProgress(0, 'Читання даних');
     const headerIndex = Number(/\.(\d+)\.csv$/i.exec(names[i])?.[1] || 1) - 1;
     const csvText = new TextDecoder().decode(module.FS.readFile(`/${names[i]}`));
     try {
-      sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}));
+      sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}, sessionProgress));
     } catch (error) {
       failures.push(`${names[i]}: ${error?.message || 'Не вдалося проаналізувати сесію.'}`);
     }
+    processed += sizes[i];
   }
+  report(1, 'Формування звіту…');
   for (const name of module.FS.readdir('/')) if (name.startsWith('flight.')) module.FS.unlink(`/${name}`);
   postMessage({ type: 'done', name: file.name, sessions, failures });
 }

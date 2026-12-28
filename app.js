@@ -104,22 +104,37 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js', { scope: '/', updateViaCache: 'none' }).catch(() => {}));
 }
 
+function showProgress(percent, text) {
+  const value = Math.floor(percent);
+  document.querySelector('#progress-bar').value = value;
+  document.querySelector('#progress-percent').textContent = value + '%';
+  const copy = document.querySelector('#progress-copy');
+  if (copy.textContent !== text) copy.textContent = text;
+}
+
 async function analyze(files) {
   if (!progress.classList.contains('hidden')) return;
   activeWorker?.terminate();
   errorBox.classList.add('hidden'); results.classList.add('hidden'); warning.classList.add('hidden'); progress.classList.remove('hidden');
   document.querySelector('#progress-title').textContent = files.length === 1 ? `Аналізую ${files[0].name}` : `Аналізую ${files.length} логів`;
   const failures = [], analyzed = [];
+  const totalBytes = files.reduce((sum, file) => sum + Math.max(1, file.size), 0);
+  let completedBytes = 0;
   try {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      document.querySelector('#progress-copy').textContent = `Файл ${i + 1} з ${files.length}: обробка локально у браузері`;
+      const weight = Math.max(1, file.size);
+      const update = (fraction, text) => showProgress(
+        99 * (completedBytes + weight * fraction) / totalBytes,
+        `Файл ${i + 1} з ${files.length} · ${text}`
+      );
+      update(0, 'Підготовка…');
       try {
         const data = await new Promise((resolve, reject) => {
           activeWorker = new Worker(`/decoder-worker.js?v=${APP_VERSION}`, { type: 'module' });
           activeWorker.onmessage = event => {
             const message = event.data;
-            if (message.type === 'progress') document.querySelector('#progress-copy').textContent = `Файл ${i + 1} з ${files.length}: ${message.text}`;
+            if (message.type === 'progress') update(message.fraction ?? 0, message.text);
             if (message.type === 'done') resolve(message);
             if (message.type === 'error') reject(new Error(message.message));
           };
@@ -148,6 +163,7 @@ async function analyze(files) {
         failures.push(`${file.name}: ${error.message}`);
         if (error.message.includes('WebAssembly decoder')) warning.classList.remove('hidden');
       } finally {
+        completedBytes += weight;
         activeWorker?.terminate(); activeWorker = undefined;
       }
     }
@@ -158,6 +174,8 @@ async function analyze(files) {
     if (failures.length) { errorBox.textContent = failures.join('\n'); errorBox.classList.remove('hidden'); }
     results.classList.remove('hidden');
     render();
+    showProgress(100, 'Звіт готовий');
+    await new Promise(resolve => setTimeout(resolve, 350));
     results.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
     errorBox.textContent = err.message;

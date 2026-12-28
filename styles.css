@@ -13,6 +13,10 @@
 .peak-list:not(:empty){margin:12px 0 4px}
 .peak-list div{border-left:3px solid;padding-left:10px;white-space:pre-line}
 .peak-list strong{display:block;color:var(--text);font-variant-numeric:tabular-nums}
+.progress-body{flex:1;min-width:0;overflow-wrap:anywhere}
+.progress .spinner{flex:none}
+#progress-bar{display:block;width:100%;height:9px;margin:10px 0 6px;accent-color:var(--green2)}
+#progress-percent{min-width:4ch;text-align:right;font:600 18px monospace;color:var(--green)}
 .noise-charts canvas[id^="noise-"]:not(#noise-throttle-chart){cursor:crosshair}
 .chart-title{align-items:center;gap:8px;flex-wrap:wrap}
 .chart-title>div:first-child{flex:1 1 130px}

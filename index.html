@@ -33,7 +33,15 @@
       <div class="upload-meta"><span>.BBL</span><span>дані не завантажуються на сервер</span></div>
     </section>
 
-    <div id="progress" class="progress hidden"><div class="spinner"></div><div><strong id="progress-title">Читаю лог…</strong><span id="progress-copy">Декодую польотні сесії та рахую відгук системи</span></div></div>
+    <div id="progress" class="progress hidden">
+      <div class="spinner"></div>
+      <div class="progress-body">
+        <strong id="progress-title">Читаю лог…</strong>
+        <progress id="progress-bar" value="0" max="100" aria-labelledby="progress-title" aria-describedby="progress-copy"></progress>
+        <span id="progress-copy" role="status"></span>
+      </div>
+      <b id="progress-percent" aria-hidden="true">0%</b>
+    </div>
     <div id="error" class="error hidden"></div>
     <div id="decoder-warning" class="notice hidden">WebAssembly decoder ще не зібраний. Запусти <code>./build-decoder-wasm.sh</code>, щоб створити файли в <code>wasm/</code>.</div>
 
