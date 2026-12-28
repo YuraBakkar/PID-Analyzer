@@ -1,3 +1,4 @@
+import { filterRecommendations } from '/filters.js';
 import { performanceReport, motors, isDLowpass } from '/performance.js';
 let analyzeResonances;
 import createBlackboxDecoder from '/wasm/blackbox-decoder.js';
@@ -27,6 +28,10 @@ function parseCsv(text) {
 function parseHeaderBlocks(bytes) {
   const text = new TextDecoder('latin1').decode(bytes);
   const mappings = [
+    ...['dyn_notch_min_hz', 'dyn_notch_max_hz', 'dyn_notch_count', 'dyn_notch_q',
+      'rpm_filter_harmonics', 'rpm_filter_min_hz', 'dshot_bidir',
+      'gyro_lpf1_dyn_hz', 'gyro_lpf2_static_hz', 'dterm_lpf1_dyn_hz', 'dterm_lpf2_static_hz'
+    ].map(key => [[key + ':'], key]),
     [['motorOutput:'], 'motorOutput'], [['blackbox_high_resolution:'], 'highResolution'],
     [['dynThrPID:'], 'dynThrottle'], [['Craft name:'], 'craftName'], [['Firmware type:'], 'fwType'],
     [['Firmware revision:'], 'version'], [['Firmware date:'], 'date'],
@@ -37,9 +42,9 @@ function parseHeaderBlocks(bytes) {
     [['tpa_breakpoint:'], 'tpa_breakpoint'], [['minthrottle:'], 'minThrottle'], [['maxthrottle:'], 'maxThrottle'],
     [['dtermSetpointWeight:', 'dterm_setpoint_weight:'], 'dTermSetPoint'],
     [['vbat_pid_compensation:', 'vbat_pid_gain:'], 'vbatComp'], [['gyro_lpf:'], 'gyro_lpf'],
-    [['gyro_lowpass_type:'], 'gyro_lowpass_type'], [['gyro_lowpass_hz:', 'gyro_lpf_hz:'], 'gyro_lowpass_hz'],
+    [['gyro_lowpass_type:'], 'gyro_lowpass_type'], [['gyro_lowpass_hz:', 'gyro_lpf_hz:', 'gyro_lpf1_static_hz:'], 'gyro_lowpass_hz'],
     [['gyro_notch_hz:'], 'gyro_notch_hz'], [['gyro_notch_cutoff:'], 'gyro_notch_cutoff'],
-    [['dterm_filter_type:'], 'dterm_filter_type'], [['dterm_lpf_hz:'], 'dterm_lpf_hz'],
+    [['dterm_filter_type:'], 'dterm_filter_type'], [['dterm_lpf_hz:', 'dterm_lpf1_static_hz:'], 'dterm_lpf_hz'],
     [['yaw_lpf_hz:'], 'yaw_lpf_hz'], [['dterm_notch_hz:'], 'dterm_notch_hz'],
     [['dterm_notch_cutoff:'], 'dterm_notch_cutoff'], [['debug_mode:'], 'debug_mode']
   ];
@@ -53,7 +58,7 @@ function parseHeaderBlocks(bytes) {
     if (!current || !line.startsWith('H ')) continue;
     const lower = line.toLowerCase();
     for (const [keys, field] of mappings) {
-      const key = keys.find(candidate => lower.includes(candidate.toLowerCase()));
+      const key = keys.find(candidate => lower.startsWith('h ' + candidate.toLowerCase()));
       if (key) current[field] = line.slice(line.indexOf(':') + 1).trim();
     }
   }
@@ -603,6 +608,7 @@ function summarizeSession(csvText, name, header, report) {
   const csv = parseCsv(csvText), metadata = metadataForHeader(header);
   const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i,
     (fraction, label) => report(0.04 + 0.96 * (i + fraction) / AXES.length, `${axis} · ${label}`)));
+  for (const trace of traces) trace.filters = filterRecommendations(trace, metadata);
   const time = traces[0];
   return {
     name, metadata, duration: time.timeEnd - time.timeStart,

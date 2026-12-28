@@ -359,6 +359,15 @@ function renderInsights() {
   const noiseBox = document.querySelector('#noise-insights');
   if (!responseBox || !noiseBox) return;
 
+  const report = trace.filters;
+  document.querySelector('#filter-report').hidden = !report;
+  if (report) {
+    document.querySelector('#filter-axis').textContent = AXIS_LABELS[axisIndex];
+    document.querySelector('#filter-settings').innerHTML = report.settings.map(([label, value]) =>
+      `<div><strong>${escapeHtml(label)}</strong>${escapeHtml(value)}</div>`).join('');
+    document.querySelector('#filter-actions').innerHTML = report.actions.map(item =>
+      insightItem(item.kind, item.title, item.text)).join('');
+  }
   const selectedWindows = trace.windows.low + trace.windows.high;
   const low = responseMetrics(trace.lowResponse, trace.responseTime);
   const high = responseMetrics(trace.highResponse, trace.responseTime);

@@ -49,3 +49,8 @@ html:has(#chart-viewer[open]){overflow:hidden}
 #metric-source{font-size:13px;color:#bdc9c0;line-height:1.6}
 #performance-view .legend{flex-wrap:wrap}
 @media(max-width:600px){#metric-table table{font-size:11px}#metric-table td,#metric-table th{padding:7px 4px}.report-tabs button{padding:10px 7px}}
+#filter-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:8px;margin-bottom:14px}
+#filter-settings div{padding:10px;background:#101713;border-radius:6px;color:#cddcd1;font-size:12px;line-height:1.55}
+#filter-settings strong{display:block;color:var(--green);font-size:11px}
+.filter-note{color:#aab9ad;font-size:12px;line-height:1.55;margin:12px 0 0}
+#noise-details .insight-list{margin-top:12px}
