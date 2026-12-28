@@ -9,7 +9,7 @@ const RESPONSE_RANGE = [-1.5, 3.5];
 const AXIS_LABELS = ['Roll', 'Pitch', 'Yaw'];
 let sessions = [], sessionIndex = 0, axisIndex = 0;
 let activeWorker;
-let currentView = 'response-view';
+let currentView = 'overview-view';
 let responseStyle = 'throttle';
 let noiseBounds = [[1, 10.1], [1, 100], [1, 100], [0, 4]];
 
@@ -99,7 +99,7 @@ for (const card of document.querySelectorAll('.chart-card')) {
 viewer.addEventListener('click', event => {
   if (event.target === viewer) viewer.close();
 });
-window.addEventListener('resize', () => { if (!results.classList.contains('hidden')) renderCharts(); });
+window.addEventListener('resize', () => { if (!results.classList.contains('hidden')) { flightAnalysis.paintRange(); renderCharts(); } });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js', { scope: '/', updateViaCache: 'none' }).catch(() => {}));
 }
@@ -110,6 +110,20 @@ function showProgress(percent, text) {
   document.querySelector('#progress-percent').textContent = value + '%';
   const copy = document.querySelector('#progress-copy');
   if (copy.textContent !== text) copy.textContent = text;
+}
+
+function decodeFile(file,update,range) {
+  return new Promise((resolve, reject) => {
+    activeWorker = new Worker(`/decoder-worker.js?v=${APP_VERSION}`, { type: 'module' });
+    activeWorker.onmessage = event => {
+      const message = event.data;
+      if (message.type === 'progress') update(message.fraction ?? 0, message.text);
+      if (message.type === 'done') resolve(message);
+      if (message.type === 'error') reject(new Error(message.message));
+    };
+    activeWorker.onerror = event => reject(new Error(event.message || 'Не вдалося завантажити декодер. Онови сторінку та повтори спробу.'));
+    activeWorker.postMessage({ file, range });
+  });
 }
 
 async function analyze(files) {
@@ -130,17 +144,7 @@ async function analyze(files) {
       );
       update(0, 'Підготовка…');
       try {
-        const data = await new Promise((resolve, reject) => {
-          activeWorker = new Worker(`/decoder-worker.js?v=${APP_VERSION}`, { type: 'module' });
-          activeWorker.onmessage = event => {
-            const message = event.data;
-            if (message.type === 'progress') update(message.fraction ?? 0, message.text);
-            if (message.type === 'done') resolve(message);
-            if (message.type === 'error') reject(new Error(message.message));
-          };
-          activeWorker.onerror = event => reject(new Error(event.message || 'Не вдалося завантажити декодер. Онови сторінку та повтори спробу.'));
-          activeWorker.postMessage({ file });
-        });
+        const data = await decodeFile(file,update);
         if (!Array.isArray(data.sessions)) {
           const fields = Object.keys(data).join(', ') || 'none';
           throw new Error(`Decoder завершив файл без списку сесій (отримані поля: ${fields}). Онови сторінку та спробуй ще раз.`);
@@ -157,7 +161,7 @@ async function analyze(files) {
               }
             }
           }
-          analyzed.push({ ...session, sourceName: file.name });
+          analyzed.push({ ...session, file, sourceName: file.name });
         }
       } catch (error) {
         failures.push(`${file.name}: ${error.message}`);
@@ -174,6 +178,9 @@ async function analyze(files) {
     baseline.replaceChildren(new Option('Без порівняння', ''), ...sessions.map((s, i) => new Option(s.sourceName + ' · ' + s.name, String(i))));
     if (failures.length) { errorBox.textContent = failures.join('\n'); errorBox.classList.remove('hidden'); }
     results.classList.remove('hidden');
+    currentView='overview-view';
+    document.querySelectorAll('[data-view]').forEach(tab=>tab.classList.toggle('active',tab.dataset.view===currentView));
+    document.querySelectorAll('.report-view').forEach(view=>view.classList.toggle('hidden',view.id!==currentView));
     render();
     showProgress(100, 'Звіт готовий');
     await new Promise(resolve => setTimeout(resolve, 350));
@@ -214,6 +221,11 @@ function render() {
   document.querySelector('#noise-gyro-chart').parentElement.querySelector('h3').textContent = ap ? 'Гіроскоп · ' + s.traces[axisIndex].gyroPrefix : 'Після фільтрації';
   document.querySelector('#noise-gyro-chart').parentElement.querySelector('.chart-kicker').textContent = ap ? 'ARDUPILOT GYRO' : 'FILTERED GYRO';
   document.querySelector('#report-name').textContent = s.sourceName;
+  flightAnalysis.timeline(s);
+  const rangeInfo=s.range?' · '+s.range.start+'–'+s.range.end+' с':'';
+  const sessionLabel=s.sourceName+' · '+s.name+rangeInfo;
+  document.querySelector('#session-select').options[sessionIndex].textContent=sessionLabel;
+  baseline.options[sessionIndex+1].textContent=sessionLabel;
   diagnostics.quality(s,tr);
   const averageQuality = tr.quality.length ? tr.quality.reduce((sum, value) => sum + value, 0) / tr.quality.length : 0;
   document.querySelector('#stats').innerHTML = `<div class="stat"><span>Тривалість сесії</span><strong>${s.duration.toFixed(1)} <small>сек</small></strong></div><div class="stat"><span>Частота семплів</span><strong>${s.sampleRate.toLocaleString('uk-UA')} <small>Hz</small></strong></div><div class="stat"><span>Рядків даних</span><strong>${s.rows.toLocaleString('uk-UA')}</strong></div><div class="stat"><span>Вікон response</span><strong>${tr.windows.total} <small>усього</small></strong></div><div class="stat"><span>Придатні вікна</span><strong>${tr.windows.eligible} <small>input &gt; 20°/s</small></strong></div><div class="stat"><span>Low / high windows</span><strong>${tr.windows.low} / ${tr.windows.high}</strong></div><div class="stat"><span>Середня вага якості</span><strong>${(averageQuality * 100).toFixed(0)}<small>%</small></strong></div><div class="stat"><span>P gain</span><strong>${tr.p || '—'}</strong></div>`;
@@ -362,6 +374,10 @@ function renderPerformance() {
 }
 
 function renderCharts() {
+  const s=sessions[sessionIndex], tr=s.traces[axisIndex];
+  if (currentView==='overview-view') return flightAnalysis.overview(s);
+  if (currentView==='sim-view') return flightAnalysis.simulate(s,tr);
+  if (currentView==='bode-view') return flightAnalysis.bode(tr);
   if (currentView === 'throttle-view') {
     const session = sessions[sessionIndex];
     return diagnostics.throttle(session,session.traces[axisIndex]);
@@ -868,7 +884,7 @@ function tableLines(selector) {
 function exportCurrentReport() {
   const section = document.querySelector(`#${currentView}`);
   const originalAxis = axisIndex, reports = [];
-  for (let axis = 0; axis < 3; axis++) {
+  for (let axis = 0; axis < (currentView==='overview-view'?1:3); axis++) {
     axisIndex = axis;
     renderCharts();
     const charts = [...section.querySelectorAll('canvas')].filter(canvas => canvas.getBoundingClientRect().width > 0 && canvas.getBoundingClientRect().height > 0);
@@ -877,11 +893,20 @@ function exportCurrentReport() {
       copy.getContext('2d').drawImage(chart, 0, 0);
       const card = chart.parentElement;
       copy.title = card.querySelector('.chart-kicker').textContent + ' · ' + card.querySelector('h3').textContent;
-      if (currentView === 'performance-view') copy.title += ' · ' + [...card.querySelectorAll('.legend span')].map(node => node.textContent).join(' / ');
+      if (['performance-view','sim-view','bode-view','overview-view'].includes(currentView)) copy.title += ' · ' + [...card.querySelectorAll('.legend span')].map(node => node.textContent).join(' / ');
       return copy;
     });
     const notes = [];
-    if (currentView === 'throttle-view') {
+    if (currentView==='overview-view') {
+      notes.push(document.querySelector('#overview-title').textContent);
+      for (const card of document.querySelectorAll('#overview-status button')) notes.push(card.innerText.replace(/\n/g,' '));
+      for (const card of document.querySelectorAll('#priorities button')) notes.push(card.textContent);
+    } else if (currentView==='sim-view' || currentView==='bode-view') {
+      for (const fact of section.querySelectorAll('.fact-strip div')) notes.push(fact.innerText.replace(/\n/g,' '));
+      notes.push(section.querySelector('.filter-note').textContent);
+      if (currentView==='sim-view') notes.push(['sim-gyro','sim-d'].map(id=>id+' '+document.getElementById(id+'-type').selectedOptions[0].text+' '+document.getElementById(id+'-hz').value+' Hz').join(' / ')+
+        (document.getElementById('sim-notch').checked?' · Notch '+document.getElementById('sim-center').value+' Hz Q '+document.getElementById('sim-q').value:'')+' · Проба '+document.getElementById('sim-probe').value+' Hz');
+    } else if (currentView === 'throttle-view') {
       notes.push('Команда '+document.querySelector('#band-group').selectedOptions[0].textContent,...tableLines('#band-table'));
       notes.push(...Array.from(document.querySelectorAll('#band-advice p'),p=>p.textContent));
     } else if (currentView === 'response-view') {
@@ -897,7 +922,7 @@ function exportCurrentReport() {
   render();
   const width = Math.max(...reports.flatMap(report => report.charts.map(canvas => canvas.width)));
   const metadata = [...document.querySelectorAll('#metadata-grid .metadata-item')].map(item => [item.querySelector('span').textContent, item.querySelector('strong').textContent]);
-  const summary = [];
+  const summary = [document.querySelector('#active-range').textContent];
   if (currentView === 'response-view') summary.push(...tableLines('#axis-diagnosis'));
   if (currentView === 'performance-view') {
     if (baseline.value) summary.push('Порівняння · ' + baseline.selectedOptions[0].textContent + ' · поточна / попередня (Δ)');
@@ -916,7 +941,7 @@ function exportCurrentReport() {
     top += 22;
   }
   for (const report of reports) {
-    ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(AXIS_LABELS[report.axis], 24, top + 22); top += 40;
+    ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(currentView==='overview-view'?'Overview':AXIS_LABELS[report.axis], 24, top + 22); top += 40;
     ctx.font = '13px sans-serif';
     ctx.fillStyle = '#dce9de';
     for (const line of report.notes) {
@@ -941,7 +966,8 @@ function exportCurrentReport() {
   });
   const link = document.createElement('a');
   const fileBase = `${sessions[sessionIndex].sourceName}_${sessions[sessionIndex].name}_${currentView.split('-')[0]}`.replace(/[\\/:*?"<>|]/g, '_');
-  link.download = `${fileBase}.png`;
+  const range=sessions[sessionIndex].range;
+  link.download = fileBase+(range?'_'+range.start+'-'+range.end+'s':'')+'.png';
   link.href = output.toDataURL('image/png'); link.click();
 }
 

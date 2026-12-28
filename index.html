@@ -47,6 +47,18 @@
 
     <section id="results" class="results hidden">
       <div class="result-head"><div><div class="eyebrow">ANALYSIS REPORT</div><h2 id="report-name"></h2></div><div class="result-actions"><label class="session-select">Flight session <select id="session-select"></select></label><button id="export-report" class="install-app" type="button">Зберегти звіт PNG</button></div></div>
+      <article id="timeline" class="insight-card">
+        <div class="range-title"><strong>Timeline</strong><span id="active-range"></span></div>
+        <canvas id="timeline-plot" aria-label="Виділи ділянку польоту перетягуванням або введи час нижче"></canvas>
+        <div class="range-tools">
+          <label>Від, с <input id="range-start" type="number" min="0" step="0.001"></label>
+          <label>До, с <input id="range-end" type="number" min="0" step="0.001"></label>
+          <button id="range-auto" type="button">За активністю</button>
+          <button id="range-reset" type="button">Весь лог</button>
+          <button id="range-run" type="button">Перерахувати</button>
+        </div>
+        <p class="filter-note" id="range-note" role="status"></p>
+      </article>
       <div class="stats" id="stats"></div>
       <nav class="tabs" aria-label="Осі"><button class="tab active" data-axis="0">Roll</button><button class="tab" data-axis="1">Pitch</button><button class="tab" data-axis="2">Yaw</button></nav>
       <details class="quality-panel">
@@ -55,8 +67,48 @@
         <div id="quality-advice" class="insight-list"></div>
         <p class="filter-note">Пропуски оцінюються за інтервалами понад 1,6 медіанного кроку. Пауза запису також може дати розрив. Вікна з розривами відкинуто. Кількість без перекриття показує обсяг даних, а не число окремих маневрів.</p>
       </details>
-      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="response-view">PID response</button><button class="tab" data-view="performance-view">PID Performance</button><button class="tab" data-view="throttle-view">PID vs Throttle</button><button class="tab" data-view="noise-view">Noise &amp; filters</button></nav>
-      <section id="response-view" class="report-view">
+      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="overview-view">Overview</button><button class="tab" data-view="response-view">PID response</button><button class="tab" data-view="performance-view">PID Performance</button><button class="tab" data-view="throttle-view">PID vs Throttle</button><button class="tab" data-view="noise-view">Noise &amp; filters</button><button class="tab" data-view="sim-view">Filter Simulator</button><button class="tab" data-view="bode-view">Bode Plot</button></nav>
+      <section id="overview-view" class="report-view">
+        <article class="insight-card"><div class="chart-kicker">FLIGHT ANALYSIS</div><h3 id="overview-title"></h3>
+          <div id="overview-status"></div><h3>Що перевірити спочатку</h3><div id="priorities"></div>
+        </article>
+        <div class="charts">
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">TRACKING ERROR</div><h3>Абсолютна помилка за осями</h3></div><span class="chart-unit">°/с</span></div><canvas id="overview-chart"></canvas><div class="legend"></div></article>
+        </div>
+      </section>
+      <section id="sim-view" class="report-view hidden">
+        <article class="insight-card"><div class="range-title"><strong>Модель статичних фільтрів</strong><button type="button" id="sim-reset">Початкові значення</button></div>
+          <div id="sim-controls"><fieldset><legend>Gyro LPF</legend><select id="sim-gyro-type" aria-label="Gyro LPF тип"><option value="off">Вимкнено</option><option value="1" selected>PT1</option><option value="2">PT2</option><option value="3">PT3</option><option value="biquad">Butterworth 2</option></select>
+            <label>Зріз, Hz <input type="number" id="sim-gyro-hz" min="1" step="any"></label><input type="range" id="sim-gyro-slider" min="1" aria-label="Gyro LPF зріз"></fieldset><fieldset><legend>D-term LPF</legend><select id="sim-d-type" aria-label="D-term LPF тип"><option value="off">Вимкнено</option><option value="1" selected>PT1</option><option value="2">PT2</option><option value="3">PT3</option><option value="biquad">Butterworth 2</option></select>
+            <label>Зріз, Hz <input type="number" id="sim-d-hz" min="1" step="any"></label><input type="range" id="sim-d-slider" min="1" aria-label="D-term LPF зріз"></fieldset>
+            <fieldset><legend><label><input type="checkbox" id="sim-notch"> Notch</label></legend>
+              <label>Центр, Hz <input type="number" id="sim-center" min="1" step="any"></label>
+              <label>Ширина, Hz ≈ <input type="number" id="sim-width" min="0.01" step="any"></label>
+              <label>Q <input type="number" id="sim-q" min="0.01" step="any"></label>
+            </fieldset>
+          </div>
+          <div class="range-tools"><label>Проба, Hz <input id="sim-probe" type="number" min="0.1" step="any"></label><span id="sim-source"></span></div>
+          <p class="filter-note" id="sim-note"></p><div id="sim-stats" class="fact-strip"></div>
+          <details class="peak-guide"><summary>Як читати модель</summary><p>Показано послідовні Gyro LPF, Notch і D-term LPF на частоті запису. Останній фільтр діє лише в гілці D. Спектр D оцінено за різницею сусідніх зразків без підсилення PID. Фаза та затримка стосуються тільки фільтрів. У центрі ідеального notch вони не визначені.</p><p>Ширина оцінена як центр / Q. Динамічні фільтри, телеметрія RPM та апаратні затримки не моделюються. Частота циклу контролера може відрізнятися від частоти запису. Значення не записуються на контролер.</p></details>
+        </article><div class="charts">
+          <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">GYRO</div><h3>Спектр gyro</h3></div><span class="chart-unit">dB від піка входу</span></div><canvas id="sim-noise"></canvas><div class="legend"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">D-TERM</div><h3>Спектр похідної</h3></div><span class="chart-unit">dB від піка gyro</span></div><canvas id="sim-derivative"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">MAGNITUDE</div><h3>Підсилення фільтрів</h3></div><span class="chart-unit">dB</span></div><canvas id="sim-gain"></canvas><div class="legend"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">PHASE</div><h3>Фазовий зсув</h3></div><span class="chart-unit">°</span></div><canvas id="sim-phase"></canvas><div class="legend"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">GROUP DELAY</div><h3>Групова затримка</h3></div><span class="chart-unit">мс</span></div><canvas id="sim-delay"></canvas><div class="legend"></div></article>
+        </div>
+      </section>
+      <section id="bode-view" class="report-view hidden">
+        <article class="insight-card"><div class="chart-kicker">FREQUENCY RESPONSE</div><h3>Команда → gyro · замкнений контур</h3>
+          <div id="bode-stats" class="fact-strip"></div><p class="filter-note" id="bode-note"></p>
+          <p class="filter-note">Логарифмічна шкала частот. Наведи курсор або торкнися графіка для вимірювання. Для висновків використовуються ділянки з когерентністю від 0,7. Сірим показано менш надійні оцінки.</p>
+        </article><div class="charts">
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">MAGNITUDE</div><h3>Амплітудна характеристика</h3></div><span class="chart-unit">dB</span></div><canvas id="bode-gain"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">PHASE</div><h3>Фазова характеристика</h3></div><span class="chart-unit">°</span></div><canvas id="bode-phase"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">COHERENCE</div><h3>Когерентність</h3></div><span class="chart-unit">0–1</span></div><canvas id="bode-coherence"></canvas><div class="legend"></div></article>
+        </div>
+      </section>
+      <section id="response-view" class="report-view hidden">
         <article class="insight-card">
           <div class="chart-kicker">ДІАГНОСТИКА PID · 20–500 °/с</div>
           <h3>Відгук за осями</h3>
@@ -156,7 +208,7 @@
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE DISTRIBUTION</span><h3>Usage across throttle</h3></div><span class="chart-unit">% of samples</span></div><canvas id="throttle-hist-chart"></canvas></article>
         </div>
         <article class="metadata-card"><div class="chart-kicker">BLACKBOX HEADER</div><div id="metadata-grid" class="metadata-grid"></div></article>
-        <p class="footnote">Частота по горизонталі, throttle по вертикалі; наведи курсор, щоб побачити частоту, throttle та рівень спектра. Кандидати частот — підказка для перевірки, не готові значення фільтра. Для спектрів використовуються вікна Hann по 0,3 с. <span class="bf-only">Останні приблизно 2 с відкидаються.</span></p>
+        <p class="footnote">Частота по горизонталі, throttle по вертикалі; наведи курсор, щоб побачити частоту, throttle та рівень спектра. Кандидати частот — підказка для перевірки, не готові значення фільтра. Для спектрів використовуються вікна Hann по 0,3 с. <span class="bf-only">Для повного Blackbox останні приблизно 2 с відкидаються.</span></p>
       </section>
     </section>
     <footer><span>PID Analyzer · Логи обробляються на цьому пристрої</span><a href="https://github.com/betaflight/blackbox-tools">Betaflight Tools</a><a href="https://github.com/iNavFlight/blackbox-tools">INAV Tools</a></footer>
@@ -164,6 +216,8 @@
   <dialog id="chart-viewer"></dialog>
   <script src="/version.js"></script>
   <script src="/diagnostics-view.js"></script>
+  <script src="/simulator.js"></script>
+  <script src="/analysis-view.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -1,3 +1,4 @@
+import { frequencyEstimator, selectInterval, cropDataFlash } from '/frequency.js';
 import { inspectClock, diagnose, motorCoverage } from '/diagnostics.js';
 import { isInav, describeInav, inavRecommendations } from '/inav.js';
 import { decodeArduPilot, imuWindows, pidChannels, recommendations } from '/ardupilot.js';
@@ -292,10 +293,11 @@ function traceWindows(data, frameLength, overlap) {
   return starts.map(start => ({ start, end: start + frameLength }));
 }
 
-function deconvolveWindows(input, gyro, time, windows, frameLength, responseLength, dt, onWindow) {
+function deconvolveWindows(input, gyro, time, windows, frameLength, responseLength, dt, onWindow, measure) {
   const fftLength = frameLength + (1024 - (frameLength % 1024));
   const sn = wienerSn(fftLength, dt, 25);
   const win = hann(frameLength), responses = new Float64Array(windows.length * responseLength);
+  const bode = measure && windows.length ? frequencyEstimator(fftLength,frameLength,dt,win,fft) : null;
   const maxInput = new Float64Array(windows.length), maxThrottle = new Float64Array(windows.length), avgTime = new Float64Array(windows.length), avgInput = new Float64Array(windows.length);
   for (let w = 0; w < windows.length; w++) {
     onWindow(w / windows.length);
@@ -311,6 +313,7 @@ function deconvolveWindows(input, gyro, time, windows, frameLength, responseLeng
     }
     const [Hreal, Himag] = fft(hr, hi);
     const [Greal, Gimag] = fft(gr, gi);
+    bode?.collect(start,Hreal,Himag,Greal,Gimag);
     const ir = new Float64Array(fftLength), ii = new Float64Array(fftLength);
     for (let k = 0; k < fftLength; k++) {
       const denominator = Hreal[k] * Hreal[k] + Himag[k] * Himag[k] + 1 / sn[k];
@@ -322,7 +325,7 @@ function deconvolveWindows(input, gyro, time, windows, frameLength, responseLeng
     for (let t = 0; t < responseLength; t++) { cumulative += impulse[t]; responses[w * responseLength + t] = cumulative; }
     maxInput[w] = inputPeak; avgInput[w] = inputAbs / frameLength; avgTime[w] = timeSum / frameLength;
   }
-  return { responses, maxInput, maxThrottle, avgTime, avgInput };
+  return { responses, maxInput, maxThrottle, avgTime, avgInput, bode:bode?.finish() };
 }
 
 function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, trim = Math.floor(16 * 2 / 0.3)) {
@@ -333,6 +336,7 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, t
   const throttleCounts = new Float64Array(101);
   const hist = new Float64Array(frequencyCount * 101);
   const maxFreq = 1 / (2 * (time[1] - time[0]));
+  const powerBins = new Float64Array(frequencyCount);
   const highStart = Math.ceil(100 * fftLength / (2*maxFreq));
   const highEnd = Math.min(fftLength/2, Math.floor(1000 * fftLength / (2*maxFreq)));
   let totalPower = 0, highPower = 0;
@@ -354,6 +358,7 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, t
       hist[k * 101 + throttleBin] += magnitude;
       if (k > 0) {
         const power = magnitude * magnitude * (k === fftLength/2 ? 1 : 2);
+        powerBins[k] += power;
         totalPower += power;
         if (k >= highStart && k <= highEnd) highPower += power;
       }
@@ -388,7 +393,7 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, t
   // Tabs opened before the PWA update still read frequencyEdges.
   const frequencyEdges = Float64Array.from({ length: frequencyCount + 1 }, (_, i) => i * maxFreq / frequencyCount);
   const highShare = highEnd > highStart && totalPower > 0 ? 100*highPower/totalPower : null;
-  return { analysis, highShare, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
+  return { analysis, powerBins, highShare, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
 }
 
 // Both spectra sum FFT magnitudes over identical windows. Compare only
@@ -490,10 +495,8 @@ function analyzeTrace(rows, index, header, axis, report) {
   }
   const signals = [input, gyro, throttle, dterm, debug, pidSum];
   if (raw) signals.push(raw);
-  if (ardu || inav) {
-    const offset = time[0];
-    for (let i = 0; i < time.length; i++) time[i] -= offset;
-  }
+  const offset = time[0];
+  for (let i = 0; i < time.length; i++) time[i] -= offset;
   const clock = inspectClock(time);
   const hasThrottle = (throttleIndex !== undefined || mixerIndex !== undefined) && throttle.every(Number.isFinite);
   if (!hasThrottle) throttle.fill(0);
@@ -506,7 +509,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   if (frameLength < 2 || noiseFrameLength < 2 || responseLength < 2) throw new Error(`Частота семплів надто низька для ${axisName}.`);
   const starts = rate < 50 || !source || !filteredPrefix ? [] : clock.continuous(traceWindows({time:t},frameLength,16), t);
   const responseTime = Float64Array.from({ length: responseLength }, (_, i) => i * dt);
-  const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt, stage(0.02, 0.46, 'Розрахунок відгуку'));
+  const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt, stage(0.02, 0.46, 'Розрахунок відгуку'), targetRecorded && clock.loss <= 10);
   const maxThrottleWindow = new Float64Array(starts.length);
   const responseMaxInput = deconvolved.maxInput;
   for (let w = 0; w < starts.length; w++) {
@@ -549,12 +552,14 @@ function analyzeTrace(rows, index, header, axis, report) {
     responses:deconvolved.responses,weightedMode});
   const noiseStarts = (ardu && !source) || rate < 50
     ? [] : clock.continuous(traceWindows({time:t},noiseFrameLength,Math.min(16,noiseFrameLength)),t);
-  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'), ardu ? 0 : undefined);
+  // The historical two-second tail trim applies only to whole Blackbox sessions.
+  const trim = ardu || header.intervalSelected ? 0 : undefined;
+  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'), trim);
   const noiseRaw = raw
-    ? noiseSpectrum(t, thr, equalized.signals.at(-1), noiseStarts, noiseFrameLength, stage(0.66, 0.77, 'Gyro до фільтрів'))
+    ? noiseSpectrum(t, thr, equalized.signals.at(-1), noiseStarts, noiseFrameLength, stage(0.66, 0.77, 'Gyro до фільтрів'), trim)
     : filteredPrefix ? null : noiseGyro;
-  const noiseD = noiseSpectrum(t, thr, d, (ardu || inav) && dIndex === undefined ? [] : noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'), ardu ? 0 : undefined);
-  const noiseDebug = noiseSpectrum(t, thr, dbg, ardu || (inav && debugIndex === undefined) ? [] : noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'));
+  const noiseD = noiseSpectrum(t, thr, d, (ardu || inav) && dIndex === undefined ? [] : noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'), trim);
+  const noiseDebug = noiseSpectrum(t, thr, dbg, ardu || (inav && debugIndex === undefined) ? [] : noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'), trim);
   // Arbitrary debug modes and raw ADC counts can use unrelated units.
   const comparison = filteredPrefix && (rawPrefix === 'gyroUnfilt' || (inav && rawPrefix === 'gyroRaw')) && noiseRaw.histSum > 0 && noiseGyro.histSum > 0
     ? compareGyro(noiseRaw, noiseGyro) : null;
@@ -585,12 +590,12 @@ function analyzeTrace(rows, index, header, axis, report) {
     diagnosis.low.metrics);
   if (((!ardu && !inav) || rate > 200) && source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
     const error = Float64Array.from(u, (value, i) => value - g[i]);
-    const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'), ardu ? 0 : undefined);
+    const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'), trim);
     performanceData.errorPeak = spectrum.analysis?.peaks[0]?.frequency;
   }
   report(1, 'Готово');
   return {
-    diagnosis, motorThrottle: axis === 0 ? throttle : null, performanceData, dLowpass: isDLowpass(header), name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
+    bode: deconvolved.bode, diagnosis, motorThrottle: axis === 0 ? throttle : null, performanceData, dLowpass: isDLowpass(header), name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
     hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
     responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
     lowResponse, highResponse, throttleResponse,
@@ -632,8 +637,10 @@ function calculateAutomaticLimits(traces) {
   return [[1, maxima[0]], [1, maxima[1]], [1, maxima[2]], [0, maxMean * 1.5 || 4]];
 }
 
-function summarizeSession(csvText, name, header, report) {
+function summarizeSession(csvText, name, header, report, range) {
   const csv = parseCsv(csvText), metadata = metadataForHeader(header);
+  csv.rows = selectInterval(csv.rows,csv.index,range);
+  metadata.intervalSelected = !!range;
   const inav = isInav(metadata);
   if (inav) describeInav(metadata, csv.index);
   const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i,
@@ -643,7 +650,7 @@ function summarizeSession(csvText, name, header, report) {
   for (const trace of traces) trace.filters = inav ? inavRecommendations(trace, metadata) : filterRecommendations(trace, metadata);
   const time = traces[0];
   return {
-    name: inav ? 'INAV · ' + name : name, metadata, duration: time.timeEnd - time.timeStart,
+    entry:name, name: inav ? 'INAV · ' + name : name, metadata, duration: time.timeEnd - time.timeStart,
     sampleRate: Math.round(time.sampleRate), rows: csv.rows.length,
     motors: motors(csv.rows, csv.index, metadata), traces, automaticLimits: calculateAutomaticLimits(traces)
   };
@@ -659,8 +666,10 @@ function meanSpectrum(noiseGyro) {
   return meanGyroSpectrum;
 }
 
-function analyzeDataFlash(bytes,report) {
-  const {rows,index,metadata,streams,warnings,motorRows,motorIndex,pid}=decodeArduPilot(bytes,report);
+function analyzeDataFlash(bytes,report,range) {
+  const decoded=decodeArduPilot(bytes,report);
+  cropDataFlash(decoded,range);
+  const {rows,index,metadata,streams,warnings,motorRows,motorIndex,pid}=decoded;
   const pre=imuWindows(streams.pre,rows,index);
   const post=imuWindows(streams.after || streams.signal,rows,index);
   const aligned=pre && post && pre.rate===post.rate && pre.windows.length===post.windows.length &&
@@ -697,7 +706,7 @@ function analyzeDataFlash(bytes,report) {
   return {sessions:[session],failures:warnings};
 }
 
-async function analyzeFile(file) {
+async function analyzeFile(file,range) {
   if (!/\.(bbl|bfl|txt|bin)$/i.test(file.name)) throw new Error('Потрібен Blackbox (.BBL, .BFL, .TXT) або DataFlash (.BIN).');
   let lastSent = -Infinity, lastText;
   function report(fraction, text) {
@@ -714,7 +723,7 @@ async function analyzeFile(file) {
     console.error('Could not load resonance analysis', error);
   }
   if (/\.bin$/i.test(file.name)) {
-    const data=analyzeDataFlash(new Uint8Array(await file.arrayBuffer()),report);
+    const data=analyzeDataFlash(new Uint8Array(await file.arrayBuffer()),report,range);
     postMessage({type:'done',name:file.name,...data});
     return;
   }
@@ -729,7 +738,7 @@ async function analyzeFile(file) {
   report(0.06, inav ? 'Декодування INAV…' : 'Декодування Blackbox…');
   try { module.callMain(['/flight.BBL']); }
   catch (error) { if (!(error?.name === 'ExitStatus' && error.status === 0)) throw error; }
-  const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name)).sort();
+  const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name) && (!range || name === range.entry+'.csv')).sort();
   if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому логу Blackbox.');
   const sessions = [], failures = [];
   const sizes = names.map(name => Math.max(1, module.FS.stat('/' + name).size));
@@ -744,7 +753,7 @@ async function analyzeFile(file) {
     const headerIndex = Number(/\.(\d+)\.csv$/i.exec(names[i])?.[1] || 1) - 1;
     const csvText = new TextDecoder().decode(module.FS.readFile(`/${names[i]}`));
     try {
-      sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}, sessionProgress));
+      sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}, sessionProgress, range));
     } catch (error) {
       failures.push(`${names[i]}: ${error?.message || 'Не вдалося проаналізувати сесію.'}`);
     }
@@ -756,6 +765,6 @@ async function analyzeFile(file) {
 }
 
 onmessage = async event => {
-  try { await analyzeFile(event.data.file); }
+  try { await analyzeFile(event.data.file,event.data.range); }
   catch (error) { postMessage({ type: 'error', message: error?.message || 'Помилка аналізу логу.' }); }
 };
