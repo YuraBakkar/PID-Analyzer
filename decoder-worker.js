@@ -1,3 +1,4 @@
+import { performanceReport, motors, isDLowpass } from '/performance.js';
 let analyzeResonances;
 import createBlackboxDecoder from '/wasm/blackbox-decoder.js';
 
@@ -18,7 +19,7 @@ function parseCsv(text) {
   for (let i = headerLine + 1; i < lines.length; i++) {
     if (!lines[i]) continue;
     const values = split(lines[i]);
-    if (values.length === headers.length) rows.push(values.map(Number));
+    if (values.length === headers.length) rows.push(values.map(value => value === '' ? NaN : Number(value)));
   }
   return { headers, index, rows };
 }
@@ -26,6 +27,7 @@ function parseCsv(text) {
 function parseHeaderBlocks(bytes) {
   const text = new TextDecoder('latin1').decode(bytes);
   const mappings = [
+    [['motorOutput:'], 'motorOutput'], [['blackbox_high_resolution:'], 'highResolution'],
     [['dynThrPID:'], 'dynThrottle'], [['Craft name:'], 'craftName'], [['Firmware type:'], 'fwType'],
     [['Firmware revision:'], 'version'], [['Firmware date:'], 'date'],
     [['rcRate:', 'rc_rate:'], 'rcRate'], [['rcExpo:', 'rc_expo:'], 'rcExpo'],
@@ -421,7 +423,7 @@ function analyzeTrace(rows, index, header, axis, report) {
     return fraction => report(start + fraction * (end - start), label);
   }
   report(0, 'Підготовка сигналів');
-  const axisName = AXES[axis], rcIndex = index[`rcCommand[${axis}]`];
+  const axisName = AXES[axis], targetIndex = index[`setpoint[${axis}]`];
   const pIndex = index[`axisP[${axis}]`], dIndex = index[`axisD[${axis}]`], iIndex = index[`axisI[${axis}]`];
   const availableAxis = prefix => index[`${prefix}[${axis}]`] !== undefined;
   const filteredPrefix = ['gyroADC', 'gyroData', 'gyroADCf'].find(availableAxis);
@@ -440,20 +442,25 @@ function analyzeTrace(rows, index, header, axis, report) {
   const maxThrottle = Number(header.maxThrottle) || 2000;
   const fw = header.fwType || '';
   const pGain = /KISS|Raceflight/i.test(fw) ? 1 : Number((header[`${axisName}PID`] || '').split(',')[0]);
-  if (!/KISS|Raceflight/i.test(fw) && !header[`${axisName}PID`]) throw new Error(`У Blackbox header відсутній ${axisName} PID gain.`);
+  const scale = header.highResolution === '1' ? 10 : 1;
+  const targetRecorded = targetIndex !== undefined && rows.every(row => Number.isFinite(row[targetIndex]));
+  const pRecorded = pIndex !== undefined && rows.every(row => Number.isFinite(row[pIndex]));
+  const source = targetRecorded ? 'setpoint' : filteredPrefix && pRecorded && pGain > 0 ? 'P' : null;
+  const mixerIndex = index['setpoint[3]'];
   const throttle = new Float64Array(rows.length), time = new Float64Array(rows.length);
   const gyro = new Float64Array(rows.length), pterm = new Float64Array(rows.length), dterm = new Float64Array(rows.length), debug = new Float64Array(rows.length);
   const input = new Float64Array(rows.length), pidSum = new Float64Array(rows.length);
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     time[i] = row[timeIndex] * 1e-6;
-    throttle[i] = ((row[throttleIndex] - 1000) / (maxThrottle - 1000)) * 100;
-    if (raw) raw[i] = row[rawIndex];
-    gyro[i] = row[gyroIndex]; pterm[i] = pIndex === undefined ? 0 : row[pIndex];
+    throttle[i] = throttleIndex === undefined ? (row[mixerIndex] || 0) / 10 : ((row[throttleIndex] / scale - 1000) / (maxThrottle - 1000)) * 100;
+    if (raw) raw[i] = row[rawIndex] / scale;
+    gyro[i] = row[gyroIndex] / scale; pterm[i] = pIndex === undefined ? 0 : row[pIndex];
     dterm[i] = dIndex === undefined ? 0 : row[dIndex];
     debug[i] = debugIndex === undefined ? 0 : row[debugIndex];
     const integral = iIndex === undefined ? 0 : row[iIndex];
-    input[i] = gyro[i] + pterm[i] / (0.032029 * pGain);
+    input[i] = targetRecorded ? row[targetIndex] / scale
+      : source ? gyro[i] + pterm[i] / (0.032029 * pGain) : 0;
     pidSum[i] = pterm[i] + integral + dterm[i];
   }
   const signals = [input, gyro, throttle, dterm, debug, pidSum];
@@ -516,7 +523,7 @@ function analyzeTrace(rows, index, header, axis, report) {
   const comparison = filteredPrefix && rawPrefix === 'gyroUnfilt' && noiseRaw.histSum > 0 && noiseGyro.histSum > 0
     ? compareGyro(noiseRaw, noiseGyro) : null;
   // Keep the legacy diagnostic ratio separately, without interpreting debug as gyro.
-  const filterTransmission = filteredPrefix && noiseDebug.histSum > 0
+  const filterTransmission = !isDLowpass(header) && filteredPrefix && noiseDebug.histSum > 0
     ? compareGyro(noiseDebug, noiseGyro, false).transmission : new Float64Array(noiseGyro.rows).fill(NaN);
   const meanGyroSpectrum = new Float64Array(noiseGyro.rows);
   for (let f = 0; f < noiseGyro.rows; f++) {
@@ -543,9 +550,16 @@ function analyzeTrace(rows, index, header, axis, report) {
     avgInput: deconvolved.avgInput,
     avgTime: deconvolved.avgTime
   };
+  const performanceData = performanceReport(rows, index, header, axis, time, input, gyro, source, filteredPrefix,
+    windowsMeta.low >= 10 ? lowResponse : null, responseTime);
+  if (source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
+    const error = Float64Array.from(u, (value, i) => value - g[i]);
+    const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'));
+    performanceData.errorPeak = spectrum.analysis?.peaks[0]?.frequency;
+  }
   report(1, 'Готово');
   return {
-    name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
+    performanceData, dLowpass: isDLowpass(header), name: axisName, gyroPrefix, p: pGain, samples, traceLimit,
     hasDTrace: dIndex !== undefined, hasDebugTrace: debugIndex !== undefined,
     responseTime, rawResponse: deconvolved.responses, responseByTime, avgWindowTime: deconvolved.avgTime,
     lowResponse, highResponse, throttleResponse,
@@ -593,7 +607,7 @@ function summarizeSession(csvText, name, header, report) {
   return {
     name, metadata, duration: time.timeEnd - time.timeStart,
     sampleRate: Math.round(time.sampleRate), rows: csv.rows.length,
-    traces, automaticLimits: calculateAutomaticLimits(traces)
+    motors: motors(csv.rows, csv.index, metadata), traces, automaticLimits: calculateAutomaticLimits(traces)
   };
 }
 

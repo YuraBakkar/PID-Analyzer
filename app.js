@@ -171,6 +171,7 @@ async function analyze(files) {
     sessions = analyzed; sessionIndex = 0;
     const select = document.querySelector('#session-select');
     select.innerHTML = sessions.map((s, i) => `<option value="${i}">${escapeHtml(s.sourceName)} · ${escapeHtml(s.name)}</option>`).join('');
+    baseline.replaceChildren(new Option('Без порівняння', ''), ...sessions.map((s, i) => new Option(s.sourceName + ' · ' + s.name, String(i))));
     if (failures.length) { errorBox.textContent = failures.join('\n'); errorBox.classList.remove('hidden'); }
     results.classList.remove('hidden');
     render();
@@ -186,6 +187,8 @@ async function analyze(files) {
 }
 function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function render() {
+  for (const option of baseline.options) option.disabled = option.value === String(sessionIndex);
+  if (baseline.value === String(sessionIndex)) baseline.value = '';
   const s = sessions[sessionIndex];
   document.querySelector('#report-name').textContent = s.sourceName;
   const tr = s.traces[axisIndex];
@@ -231,7 +234,94 @@ function drawChart(canvas, series, opts = {}) {
     ctx.stroke();
   }
 }
+const baseline = document.querySelector('#baseline');
+baseline.addEventListener('change', renderPerformance);
+
+const performanceRows = [
+  ['rms', 'Помилка RMS, °/с'], ['errorPeak', 'Макс. |помилка|, °/с'],
+  ['delay', 'Затримка до 10%, мс'], ['rise', 'Наростання, мс'],
+  ['overshoot', 'Переліт, %'], ['settling', 'Стабілізація, мс'],
+  ['frequency', 'Пік спектра помилки, Hz'], ['iPeak', 'Макс. |I|'], ['dRms', 'D RMS'],
+  ['upper', 'Мотори ≥ 99%, %'], ['lower', 'Мотори ≤ 1%, %']
+];
+
+function metricValue(session, axis, key) {
+  if (key === 'upper' || key === 'lower') return session.motors?.[key];
+  const data = session.traces[axis].performanceData;
+  return key === 'frequency' ? data?.errorPeak : data?.metrics[key];
+}
+
+function renderPerformance() {
+  const session = sessions[sessionIndex], trace = session.traces[axisIndex];
+  const data = trace.performanceData;
+  const reference = baseline.value ? sessions[Number(baseline.value)] : null;
+  const format = value => Number.isFinite(value) ? value.toFixed(2) : '—';
+  const header = AXIS_LABELS.map((label, i) => `<th class="${i === axisIndex ? 'chosen' : ''}">${label}</th>`).join('');
+  const rows = performanceRows.map(([key, label]) => {
+    const shared = key === 'upper' || key === 'lower';
+    const cells = AXIS_LABELS.slice(0, shared ? 1 : 3).map((_, i) => {
+      const value = metricValue(session, i, key);
+      let detail = '';
+      if (reference) {
+        const prior = metricValue(reference, i, key);
+        const diff = value - prior;
+        const delta = Number.isFinite(value) && Number.isFinite(prior) ? ` (Δ ${diff > 0 ? '+' : ''}${format(diff)})` : '';
+        detail = `<small>${format(prior)}${delta}</small>`;
+      }
+      return `<td colspan="${shared ? 3 : 1}" class="${!shared && i === axisIndex ? 'chosen' : ''}">${format(value)}${detail}</td>`;
+    }).join('');
+    return `<tr><th scope="row">${label}</th>${cells}</tr>`;
+  }).join('');
+  document.querySelector('#metric-table').innerHTML = `<table><thead><tr><th>Метрика</th>${header}</tr></thead><tbody>${rows}</tbody></table>`;
+  function describe(s) {
+    const t = s.traces[axisIndex], source = t.performanceData?.source;
+    const target = source === 'P' ? 'оцінка через P' : source || 'немає цілі';
+    return `${AXIS_LABELS[axisIndex]} · ${target} · PID ${s.metadata[t.name + 'PID'] || '—'} · ${s.sampleRate} Hz`;
+  }
+  document.querySelector('#metric-source').textContent = describe(session) + (reference ? ' / Попередня сесія · ' + describe(reference) : '');
+  const hints = [];
+  if (!data?.source || !trace.filteredPrefix) hints.push(insightItem('caution', 'Неповний запис', 'Для оцінки відстеження потрібні gyro після фільтрів і setpoint або axisP з відомим P.'));
+  else if (data.source === 'P') hints.push(insightItem('caution', 'Ціль реконструйована', 'Помилка оцінена за P. Зміна підсилення під час польоту може спотворити результат.'));
+  if (reference && data?.source !== reference.traces[axisIndex].performanceData?.source) hints.push(insightItem('caution', 'Різні джерела команди', 'Різницю метрик не можна приписати лише змінам PID.'));
+  if (session.motors?.upper > 0) hints.push(insightItem('info', 'Мотори біля верхньої межі', 'Зістав піки помилки з командами моторів. Поблизу максимуму може бракувати запасу для корекції.'));
+  if (data?.metrics.overshoot > 15) hints.push(insightItem('caution', 'Переліт понад 15%', 'Звір зупинки після маневрів з графіками P, D і Feedforward. Перед зміною демпфування перевір шум D-term.'));
+  if (data?.errorPeak) hints.push(insightItem('info', 'Коливання помилки', `Порівняй смугу біля ${format(data.errorPeak)} Hz зі спектрами Gyro та D-term. Частота сама по собі не визначає причину.`));
+  hints.push(insightItem('hint', 'I та Feedforward', 'Перевір, чи довго I залишається великим після маневру і чи збігається переліт з імпульсом F. За одним максимумом I підсилення не визначити.'));
+  document.querySelector('#performance-hints').innerHTML = hints.join('');
+
+  const series = data?.series || {};
+  function chart(id, lines, empty, unit) {
+    const canvas = document.getElementById(id + '-chart');
+    const active = lines.filter(([, points]) => points?.length);
+    const legend = canvas.parentElement.querySelector('.legend');
+    legend.replaceChildren();
+    if (unit) canvas.parentElement.querySelector('.chart-unit').textContent = unit;
+    for (const [label, , color] of active) {
+      const span = document.createElement('span'), swatch = document.createElement('i');
+      swatch.className = 'line';
+      swatch.style.background = color;
+      span.append(swatch, label);
+      legend.append(span);
+    }
+    if (!active.length) legend.textContent = empty;
+    drawChart(canvas, active.map(([, points, color]) => ({ points, color })), {
+      empty: 'Немає даних', formatY: value => Number(value.toFixed(2)).toString(),
+      formatX: value => value.toFixed(1) + 's', rightMargin: 24
+    });
+  }
+  const blue = '#7aa7ef', green = '#6ac582', amber = '#e9bc71';
+  chart('tracking', [[data?.source === 'P' ? 'Оцінка через P' : 'Setpoint', series.target, green], ['Gyro', series.gyro, blue]], 'Потрібні setpoint і gyro.');
+  chart('error', [['Ціль − gyro', series.error, amber]], 'Бракує цілі або gyro після фільтрації.');
+  chart('terms', ['P','I','D','F'].map((term, i) => [term === 'F' ? 'Feedforward' : term, series[term], [green,blue,amber,'#ff9bd5'][i]]), 'Бракує запису PID.');
+  chart('dlpf', series.before && series.after ? [['До фільтрів', series.before, amber], ['Після DMin/DMax, до TPA', series.after, blue]] : [],
+    axisIndex === 2 ? 'D_LPF доступний для Roll і Pitch.' : 'Потрібен debug_mode D_LPF із двома активними каналами цієї осі.');
+  const motor = session.motors;
+  chart('motors', [['Мінімум', motor?.points.map(p => [p[0], p[1]]), blue], ['Максимум', motor?.points.map(p => [p[0], p[2]]), amber]],
+    'Немає команд моторів у робочому діапазоні.', motor?.scaled ? '%' : 'сирі значення');
+}
+
 function renderCharts() {
+  if (currentView === 'performance-view') return renderPerformance();
   if (currentView === 'noise-view') renderNoise(); else renderResponse();
   renderInsights();
 }
@@ -273,7 +363,9 @@ function renderInsights() {
   const low = responseMetrics(trace.lowResponse, trace.responseTime);
   const high = responseMetrics(trace.highResponse, trace.responseTime);
   const responseItems = [];
-  if (trace.rawPrefix && !trace.filteredPrefix) {
+  if (trace.performanceData && !trace.performanceData.source) {
+    responseItems.push(insightItem('caution', 'Немає цілі', 'Увімкни запис setpoint або P для розрахунку відгуку.'));
+  } else if (trace.rawPrefix && !trace.filteredPrefix) {
     responseItems.push(insightItem('caution', 'Доступний лише gyro до фільтрів', 'Відгук побудовано за ' + trace.rawPrefix + '. Для оцінки PID потрібен запис gyro після фільтрації.'));
   } else if (selectedWindows < 10 || !low) {
     responseItems.push(insightItem('caution', 'Мало придатних вікон', `Є ${selectedWindows} придатних response-вікон. Цього недостатньо для висновку про P або D; потрібен лог із сильнішими рухами по цій осі.`));
@@ -373,8 +465,18 @@ function renderPeaks(canvas, plot) {
 
 function renderResponse() {
   const s = sessions[sessionIndex], tr = s.traces[axisIndex];
-  drawChart(document.querySelector('#trace-chart'), [{ points: tr.samples.map(p => [p[0], p[1]]), color: '#6ac582' }, { points: tr.samples.map(p => [p[0], p[2]]), color: '#7aa7ef' }], { yDomain: [-tr.traceLimit * 1.1, tr.traceLimit * 1.1], formatX: x => `${x.toFixed(0)}s` });
+  const traceLabel = document.querySelector('#trace-chart').parentElement.querySelector('.legend span');
+  traceLabel.lastChild.textContent = tr.performanceData?.source === 'setpoint' ? 'Setpoint' : tr.performanceData?.source === 'P' ? 'Оцінка через P' : 'Ціль недоступна';
+  const missingTarget = tr.performanceData && !tr.performanceData.source;
+  drawChart(document.querySelector('#trace-chart'), [{ points: missingTarget ? [] : tr.samples.map(p => [p[0], p[1]]), color: '#6ac582' }, { points: tr.samples.map(p => [p[0], p[2]]), color: '#7aa7ef' }], { yDomain: [-tr.traceLimit * 1.1, tr.traceLimit * 1.1], formatX: x => `${x.toFixed(0)}s` });
   drawChart(document.querySelector('#throttle-chart'), [{ points: tr.samples.map(p => [p[0], p[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
+  if (missingTarget) {
+    const windowChart = responseStyle === 'throttle' ? '#response-throttle-chart' : '#response-time-chart';
+    for (const selector of [windowChart, '#response-chart']) {
+      drawChart(document.querySelector(selector), [], { empty: 'Ціль недоступна' });
+    }
+    return;
+  }
   if (responseStyle === 'throttle') drawHeatmap(document.querySelector('#response-throttle-chart'), tr.throttleResponse.values, tr.throttleResponse.rows, tr.throttleResponse.columns, tr.throttleResponse.throttleEdges, tr.throttleResponse.time, { yMax: 0.5, valueMin: 0, valueMax: 2, xMin: 0, xMax: 100, xFormat: value => `${value.toFixed(0)}%`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
   else drawHeatmap(document.querySelector('#response-time-chart'), tr.responseByTime, tr.responseTime.length, tr.avgWindowTime.length, tr.avgWindowTime, tr.responseTime, { yMin: 0, yMax: 0.5, valueMin: 0, valueMax: 2, xMin: tr.avgWindowTime[0] || 0, xMax: tr.avgWindowTime.at(-1) || 1, xFormat: value => `${value.toFixed(1)}s`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
   drawResponseDensity(document.querySelector('#response-chart'), tr);
@@ -660,7 +762,7 @@ function drawFilterChart(canvas, trace, bounds) {
   const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, ctx = canvas.getContext('2d');
   const m = { l: 48, r: 35, t: 10, b: 27 }, pw = rect.width - m.l - m.r, ph = rect.height - m.t - m.b;
   const freqMax = trace.noiseGyro.frequencies.at(-1);
-  const transmission = trace.comparison?.transmission ?? (trace.filteredPrefix && trace.noiseDebug.histSum ? trace.filterTransmission : null);
+  const transmission = trace.comparison?.transmission ?? (!trace.dLowpass && trace.filteredPrefix && trace.noiseDebug.histSum ? trace.filterTransmission : null);
   canvas.parentElement.querySelector('h3').textContent = trace.comparison ? 'Спектр і пропускання фільтрів'
     : transmission ? 'Спектр і відношення Gyro / Debug' : 'Середній спектр · ' + trace.gyroPrefix;
   if (!transmission) return;
@@ -714,6 +816,7 @@ function exportCurrentReport() {
       copy.getContext('2d').drawImage(chart, 0, 0);
       const card = chart.parentElement;
       copy.title = card.querySelector('.chart-kicker').textContent + ' · ' + card.querySelector('h3').textContent;
+      if (currentView === 'performance-view') copy.title += ' · ' + [...card.querySelectorAll('.legend span')].map(node => node.textContent).join(' / ');
       return copy;
     });
     reports.push({ axis, charts: snapshots });
@@ -723,12 +826,23 @@ function exportCurrentReport() {
   render();
   const width = Math.max(...reports.flatMap(report => report.charts.map(canvas => canvas.width)));
   const metadata = [...document.querySelectorAll('#metadata-grid .metadata-item')].map(item => [item.querySelector('span').textContent, item.querySelector('strong').textContent]);
+  const summary = [];
+  if (currentView === 'performance-view') {
+    if (baseline.value) summary.push('Порівняння · ' + baseline.selectedOptions[0].textContent + ' · поточна / попередня (Δ)');
+    summary.push(...Array.from(document.querySelectorAll('#metric-table tr'), row =>
+      Array.from(row.cells, cell => cell.innerText.replace(/\n/g, ' / ')).join('     |     ')));
+  }
   const metadataRows = Math.ceil(metadata.length / 2);
-  const height = reports.reduce((sum, report) => sum + 44 + report.charts.reduce((inner, canvas) => inner + canvas.height + 36, 0), 70) + 42 + metadataRows * 22;
+  const height = reports.reduce((sum, report) => sum + 44 + report.charts.reduce((inner, canvas) => inner + canvas.height + 36, 0), 70) + 42 + (metadataRows + summary.length) * 22;
   const output = document.createElement('canvas'); output.width = width; output.height = height;
   const ctx = output.getContext('2d'); ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = '#e8eee9'; ctx.font = 'bold 26px sans-serif'; ctx.fillText(`${sessions[sessionIndex].sourceName} · ${sessions[sessionIndex].name} · ${currentView === 'noise-view' ? 'noise' : 'response'}`, 24, 42);
+  ctx.fillStyle = '#e8eee9'; ctx.font = 'bold 26px sans-serif'; ctx.fillText(`${sessions[sessionIndex].sourceName} · ${sessions[sessionIndex].name} · ${currentView.split('-')[0]}`, 24, 42);
   let top = 70;
+  ctx.font = '13px monospace';
+  for (const line of summary) {
+    ctx.fillText(line, 24, top, width - 48);
+    top += 22;
+  }
   for (const report of reports) {
     ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(AXIS_LABELS[report.axis], 24, top + 22); top += 40;
     for (const chart of report.charts) {
@@ -748,7 +862,7 @@ function exportCurrentReport() {
     ctx.fillStyle = '#e8eee9'; ctx.fillText(value, x + 150, y, width / 2 - 180);
   });
   const link = document.createElement('a');
-  const fileBase = `${sessions[sessionIndex].sourceName}_${currentView === 'noise-view' ? 'noise' : 'response'}`.replace(/[\\/:*?"<>|]/g, '_');
+  const fileBase = `${sessions[sessionIndex].sourceName}_${sessions[sessionIndex].name}_${currentView.split('-')[0]}`.replace(/[\\/:*?"<>|]/g, '_');
   link.download = `${fileBase}.png`;
   link.href = output.toDataURL('image/png'); link.click();
 }

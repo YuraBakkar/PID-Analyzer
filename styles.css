@@ -36,3 +36,16 @@ html:has(#chart-viewer[open]){overflow:hidden}
   #chart-viewer .chart-title{margin-bottom:4px}
   #chart-viewer .chart-title h3{font-size:13px}
 }
+
+.report-tabs{flex-wrap:wrap}
+#performance-view .session-select{max-width:100%}
+#baseline{min-width:0;width:100%}
+#metric-table{overflow:auto;margin-top:16px}
+#metric-table table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+#metric-table td,#metric-table th{text-align:right;padding:9px;border-bottom:1px solid var(--line)}
+#metric-table th:first-child{text-align:left}
+#metric-table .chosen{background:#223329;color:var(--green)}
+#metric-table small{display:block;color:#b3c0b6;margin-top:4px;white-space:nowrap}
+#metric-source{font-size:13px;color:#bdc9c0;line-height:1.6}
+#performance-view .legend{flex-wrap:wrap}
+@media(max-width:600px){#metric-table table{font-size:11px}#metric-table td,#metric-table th{padding:7px 4px}.report-tabs button{padding:10px 7px}}

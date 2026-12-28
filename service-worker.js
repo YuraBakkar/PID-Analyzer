@@ -8,6 +8,7 @@ const APP_SHELL = [
   '/app.js',
   `/decoder-worker.js?v=${APP_VERSION}`,
   '/resonances.js',
+  '/performance.js',
   '/wasm/blackbox-decoder.js',
   '/wasm/blackbox-decoder.wasm',
   '/manifest.webmanifest',

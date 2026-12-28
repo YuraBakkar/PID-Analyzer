@@ -49,7 +49,7 @@
       <div class="result-head"><div><div class="eyebrow">ANALYSIS REPORT</div><h2 id="report-name"></h2></div><div class="result-actions"><label class="session-select">Flight session <select id="session-select"></select></label><button id="export-report" class="install-app" type="button">Зберегти звіт PNG</button></div></div>
       <div class="stats" id="stats"></div>
       <nav class="tabs" aria-label="Осі"><button class="tab active" data-axis="0">Roll</button><button class="tab" data-axis="1">Pitch</button><button class="tab" data-axis="2">Yaw</button></nav>
-      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="response-view">PID response</button><button class="tab" data-view="noise-view">Noise &amp; filters</button></nav>
+      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="response-view">PID response</button><button class="tab" data-view="performance-view">PID Performance</button><button class="tab" data-view="noise-view">Noise &amp; filters</button></nav>
       <section id="response-view" class="report-view">
         <article class="insight-card"><div class="chart-kicker">АНАЛІЗ PID</div><h3>Що видно у відгуку</h3><div id="response-insights" class="insight-list"></div></article>
         <div class="charts">
@@ -59,6 +59,29 @@
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">WEIGHTED RESPONSE</span><h3>Step response: low / high input</h3></div><span class="chart-unit">strength</span></div><canvas id="response-chart"></canvas><div class="legend"><span><i class="line blue"></i>input ≤ 500°/s</span><span><i class="line amber"></i>input &gt; 500°/s</span><span class="hint">напівпрозора заливка — розподіл відгуків</span></div></article>
         </div>
         <p class="footnote">Розрахунок відповідає legacy PID-Analyzer: 1 s Hann-вікна з 16-кратним перекриттям, Wiener deconvolution з cutoff 25 Hz, ваги якості, throttle гістограма та окремі low/high input маски.</p>
+      </section>
+      <section id="performance-view" class="report-view hidden">
+        <article class="insight-card">
+          <div class="chart-kicker">BETAFLIGHT · PID PERFORMANCE</div>
+          <h3>Точність відстеження команди</h3>
+          <label class="session-select">Порівняти з попереднім польотом<select id="baseline"></select></label>
+          <div id="metric-table"></div>
+          <p id="metric-source"></p>
+          <details class="peak-guide"><summary>Як читати результати</summary>
+            <p>Верхній рядок кожної клітинки показує поточну сесію. Нижче — попередня сесія і різниця (поточна мінус попередня). Порівнюй схожі маневри. Різні джерела цілі та різні умови польоту впливають на помилку.</p>
+            <p>RMS і максимальна помилка розраховані за весь лог. Час до 10%, наростання від 10% до 90%, переліт і стабілізація оцінені за зваженим відгуком до 500°/с відносно медіани на 300–450 мс. Потрібно 10 вікон. Для стабілізації крива має залишатися в межах ±5% до кінця записаного відгуку щонайменше 50 мс.</p>
+            <p>Частота помилки — найпомітніша повторювана смуга в межах 100–1000 Hz. Прочерк означає, що оцінка недоступна. Мотори спільні для всіх осей. Показано частку зразків, де хоча б один мотор наблизився до межі на 1% діапазону.</p>
+          </details>
+          <div id="performance-hints" class="insight-list"></div>
+        </article>
+        <div class="charts">
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">SETPOINT / GYRO</span><h3>Команда і фактичне обертання</h3></div><span class="chart-unit">°/с</span></div><canvas id="tracking-chart"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">TRACKING ERROR</span><h3>Помилка відстеження</h3></div><span class="chart-unit">°/с</span></div><canvas id="error-chart"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">PID / FEEDFORWARD</span><h3>Внески регулятора</h3></div><span class="chart-unit">PID</span></div><canvas id="terms-chart"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">D_LPF</span><h3>D до фільтрів і перед TPA</h3></div><span class="chart-unit">нормовано</span></div><canvas id="dlpf-chart"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">MOTOR SATURATION</span><h3>Діапазон команд моторів</h3></div><span class="chart-unit">%</span></div><canvas id="motors-chart"></canvas><div class="legend"></div></article>
+        </div>
+        <p class="footnote">Графіки показують поточну сесію від початку логу. У D_LPF кожну криву поділено на власний абсолютний максимум. Порівнюй форму й час, оскільки канали мають різні масштаби.</p>
       </section>
       <section id="noise-view" class="report-view hidden">
         <article class="insight-card"><div class="chart-kicker">АНАЛІЗ ШУМУ</div><h3>Підказки щодо фільтрів</h3><div id="noise-insights" class="insight-list"></div></article>
