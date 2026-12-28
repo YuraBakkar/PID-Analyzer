@@ -34,6 +34,8 @@ function parseHeaderBlocks(bytes) {
   const mappings = [
     ...['dynamicGyroNotchQ', 'dynamicGyroNotchMinHz', 'rpm_gyro_filter_enabled',
       'rpm_gyro_harmonics', 'rpm_gyro_min_hz', 'rpm_gyro_q', 'dyn_notch_min_hz', 'dyn_notch_max_hz', 'dyn_notch_count', 'dyn_notch_q',
+      'gyro_lpf1_type','dterm_lpf1_type','gyro_lpf1_dyn_expo','dterm_lpf1_dyn_expo',
+      'motor_poles','rpm_filter_q','rpm_filter_fade_range_hz','rpm_filter_weights','rpm_filter_lpf_hz',
       'rpm_filter_harmonics', 'rpm_filter_min_hz', 'dshot_bidir',
       'gyro_lpf1_dyn_hz', 'gyro_lpf2_static_hz', 'dterm_lpf1_dyn_hz', 'dterm_lpf2_static_hz'
     ].map(key => [[key + ':'], key]),
@@ -643,6 +645,16 @@ function summarizeSession(csvText, name, header, report, range) {
   metadata.intervalSelected = !!range;
   const inav = isInav(metadata);
   if (inav) describeInav(metadata, csv.index);
+  if (!inav && /betaflight/i.test(metadata.version+' '+metadata.fwType)) {
+    const col=csv.index['time (us)'];
+    const periods=csv.rows.slice(1,5001).map((r,i)=>r[col]-csv.rows[i][col]).filter(v=>v>0).sort((a,b)=>a-b);
+    const valid=name=>name in csv.index && csv.rows.every(row=>Number.isFinite(row[csv.index[name]]));
+    metadata.replay={
+      rate:1e6/periods[Math.floor(periods.length/2)],
+      gas:valid('setpoint[3]')?'setpoint[3]':valid('rcCommand[3]')?'rcCommand[3]':null,
+      channels:csv.headers.filter(name=>/^eRPM\[\d+\]$/i.test(name) && csv.rows.some(r=>r[csv.index[name]]>0))
+    };
+  }
   const traces = AXES.map((axis, i) => analyzeTrace(csv.rows, csv.index, metadata, i,
     (fraction, label) => report(0.04 + 0.96 * (i + fraction) / AXES.length, `${axis} · ${label}`)));
   motorCoverage(traces, csv.rows, csv.index, metadata, traces[0].motorThrottle);
@@ -706,7 +718,7 @@ function analyzeDataFlash(bytes,report,range) {
   return {sessions:[session],failures:warnings};
 }
 
-async function analyzeFile(file,range) {
+async function analyzeFile(file,range,replay) {
   if (!/\.(bbl|bfl|txt|bin)$/i.test(file.name)) throw new Error('Потрібен Blackbox (.BBL, .BFL, .TXT) або DataFlash (.BIN).');
   let lastSent = -Infinity, lastText;
   function report(fraction, text) {
@@ -738,7 +750,7 @@ async function analyzeFile(file,range) {
   report(0.06, inav ? 'Декодування INAV…' : 'Декодування Blackbox…');
   try { module.callMain(['/flight.BBL']); }
   catch (error) { if (!(error?.name === 'ExitStatus' && error.status === 0)) throw error; }
-  const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name) && (!range || name === range.entry+'.csv')).sort();
+  const names = module.FS.readdir('/').filter(name => /^flight\.\d+\.csv$/i.test(name) && (!(replay || range) || name === (replay || range).entry+'.csv')).sort();
   if (!names.length) throw new Error('Decoder не знайшов польотних сесій у цьому логу Blackbox.');
   const sessions = [], failures = [];
   const sizes = names.map(name => Math.max(1, module.FS.stat('/' + name).size));
@@ -752,6 +764,15 @@ async function analyzeFile(file,range) {
     sessionProgress(0, 'Читання даних');
     const headerIndex = Number(/\.(\d+)\.csv$/i.exec(names[i])?.[1] || 1) - 1;
     const csvText = new TextDecoder().decode(module.FS.readFile(`/${names[i]}`));
+    if (replay) {
+      const {replayAxis}=await import('/dynamic.js');
+      const {rows,index}=parseCsv(csvText), selected=selectInterval(rows,index,range);
+      const {config,rate}=replay;
+      const axes=AXES.map((name,axis)=>replayAxis(selected,index,axis,headers[headerIndex]||headers[0],
+        config,rate,noiseSpectrum,f=>sessionProgress((axis+f)/3,name+' · моделювання')));
+      postMessage({type:'done',axes});
+      return;
+    }
     try {
       sessions.push(summarizeSession(csvText, names[i].replace(/\.csv$/i, ''), headers[headerIndex] || headers[0] || {}, sessionProgress, range));
     } catch (error) {
@@ -765,6 +786,6 @@ async function analyzeFile(file,range) {
 }
 
 onmessage = async event => {
-  try { await analyzeFile(event.data.file,event.data.range); }
+  try { await analyzeFile(event.data.file,event.data.range,event.data.replay); }
   catch (error) { postMessage({ type: 'error', message: error?.message || 'Помилка аналізу логу.' }); }
 };

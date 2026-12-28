@@ -67,7 +67,7 @@
         <div id="quality-advice" class="insight-list"></div>
         <p class="filter-note">Пропуски оцінюються за інтервалами понад 1,6 медіанного кроку. Пауза запису також може дати розрив. Вікна з розривами відкинуто. Кількість без перекриття показує обсяг даних, а не число окремих маневрів.</p>
       </details>
-      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="overview-view">Overview</button><button class="tab" data-view="response-view">PID response</button><button class="tab" data-view="performance-view">PID Performance</button><button class="tab" data-view="throttle-view">PID vs Throttle</button><button class="tab" data-view="noise-view">Noise &amp; filters</button><button class="tab" data-view="sim-view">Filter Simulator</button><button class="tab" data-view="bode-view">Bode Plot</button></nav>
+      <nav class="tabs report-tabs" aria-label="Звіти"><button class="tab active" data-view="overview-view">Overview</button><button class="tab" data-view="response-view">PID response</button><button class="tab" data-view="performance-view">PID Performance</button><button class="tab" data-view="throttle-view">PID vs Throttle</button><button class="tab" data-view="noise-view">Noise &amp; filters</button><button class="tab" data-view="sim-view">Filter Simulator</button><button class="tab hidden" data-view="dyn-view">Dynamic Filters</button><button class="tab" data-view="bode-view">Bode Plot</button></nav>
       <section id="overview-view" class="report-view">
         <article class="insight-card"><div class="chart-kicker">FLIGHT ANALYSIS</div><h3 id="overview-title"></h3>
           <div id="overview-status"></div><h3>Що перевірити спочатку</h3><div id="priorities"></div>
@@ -89,13 +89,35 @@
           </div>
           <div class="range-tools"><label>Проба, Hz <input id="sim-probe" type="number" min="0.1" step="any"></label><span id="sim-source"></span></div>
           <p class="filter-note" id="sim-note"></p><div id="sim-stats" class="fact-strip"></div>
-          <details class="peak-guide"><summary>Як читати модель</summary><p>Показано послідовні Gyro LPF, Notch і D-term LPF на частоті запису. Останній фільтр діє лише в гілці D. Спектр D оцінено за різницею сусідніх зразків без підсилення PID. Фаза та затримка стосуються тільки фільтрів. У центрі ідеального notch вони не визначені.</p><p>Ширина оцінена як центр / Q. Динамічні фільтри, телеметрія RPM та апаратні затримки не моделюються. Частота циклу контролера може відрізнятися від частоти запису. Значення не записуються на контролер.</p></details>
+          <details class="peak-guide"><summary>Як читати модель</summary><p>Показано послідовні Gyro LPF, Notch і D-term LPF на частоті запису. Останній фільтр діє лише в гілці D. Спектр D оцінено за різницею сусідніх зразків без підсилення PID. Фаза та затримка стосуються тільки фільтрів. У центрі ідеального notch вони не визначені.</p><p>Ширина оцінена як центр / Q. Ця статична модель не враховує динамічні фільтри та апаратні затримки. Частота циклу контролера може відрізнятися від частоти запису. Значення не записуються на контролер.</p></details>
         </article><div class="charts">
           <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">GYRO</div><h3>Спектр gyro</h3></div><span class="chart-unit">dB від піка входу</span></div><canvas id="sim-noise"></canvas><div class="legend"></div></article>
           <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">D-TERM</div><h3>Спектр похідної</h3></div><span class="chart-unit">dB від піка gyro</span></div><canvas id="sim-derivative"></canvas><div class="legend"></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">MAGNITUDE</div><h3>Підсилення фільтрів</h3></div><span class="chart-unit">dB</span></div><canvas id="sim-gain"></canvas><div class="legend"></div></article>
           <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">PHASE</div><h3>Фазовий зсув</h3></div><span class="chart-unit">°</span></div><canvas id="sim-phase"></canvas><div class="legend"></div></article>
           <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">GROUP DELAY</div><h3>Групова затримка</h3></div><span class="chart-unit">мс</span></div><canvas id="sim-delay"></canvas><div class="legend"></div></article>
+        </div>
+      </section>
+      <section id="dyn-view" class="report-view hidden">
+        <article class="insight-card">
+          <div class="range-title"><strong>Betaflight · динамічні фільтри</strong><button type="button" id="dyn-reset">Початкові значення</button></div>
+          <p class="filter-note" id="dyn-source"></p>
+          <div id="dyn-controls"></div>
+          <div class="range-tools"><button type="button" id="dyn-run">Моделювати</button><span id="dyn-status" role="status"></span></div>
+          <details class="peak-guide"><summary>Як читати результат</summary>
+            <p>Модель послідовно застосовує RPM, Gyro LPF1 і Dynamic Notch до gyroUnfilt. У гілці D додається D-term LPF1. Похідна оцінена за першою різницею без коефіцієнта D. Q задано в одиницях CLI Betaflight (500 означає Q = 5).</p>
+            <p>Dynamic Notch шукає піки у попередніх 72 усереднених відліках. RPM використовує eRPM кожного мотора, число полюсів і ваги гармонік. На графіку показано основні частоти моторів. Гармоніки вище 48% частоти запису пропускаються.</p>
+            <p>Це наближення на частоті логу. Розклад обчислень, LPF2, статичні notch та інші етапи прошивки можуть відрізнятися. Додатне ослаблення означає меншу потужність у смузі. Зменшення шуму саме по собі не визначає оптимальні налаштування. Зміни залишаються у браузері.</p>
+          </details>
+          <div id="dyn-stats" class="fact-strip"></div>
+        </article>
+        <div id="dyn-charts" class="charts hidden">
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">GYRO</div><h3>До і після фільтрації</h3></div><span class="chart-unit">dB від піка входу</span></div><canvas id="dyn-spectrum"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">TRACKING</div><h3>Частоти в часі</h3></div><span class="chart-unit">Hz</span></div><canvas id="dyn-tracks"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">D-TERM</div><h3>Спектр похідної</h3></div><span class="chart-unit">dB від піка gyro</span></div><canvas id="dyn-derivative"></canvas><div class="legend"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">RAW</div><h3>До фільтрів</h3></div><span class="chart-unit">gyroUnfilt</span></div><canvas id="dyn-raw"></canvas><div class="legend"></div></article>
+          <article class="chart-card"><div class="chart-title"><div><div class="chart-kicker">LOG</div><h3>Запис контролера</h3></div><span class="chart-unit">gyroADC</span></div><canvas id="dyn-current"></canvas><div class="legend"></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><div class="chart-kicker">REPLAY</div><h3>Модель gyro</h3></div><span class="chart-unit">спільна шкала</span></div><canvas id="dyn-model"></canvas><div class="legend"></div></article>
         </div>
       </section>
       <section id="bode-view" class="report-view hidden">
@@ -218,6 +240,7 @@
   <script src="/diagnostics-view.js"></script>
   <script src="/simulator.js"></script>
   <script src="/analysis-view.js"></script>
+  <script src="/dynamic-view.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

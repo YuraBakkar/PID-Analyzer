@@ -9,6 +9,8 @@ const APP_SHELL = [
   '/frequency.js',
   '/analysis-view.js',
   '/simulator.js',
+  '/dynamic.js',
+  '/dynamic-view.js',
   `/decoder-worker.js?v=${APP_VERSION}`,
   '/resonances.js',
   '/performance.js',

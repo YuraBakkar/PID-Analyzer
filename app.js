@@ -128,6 +128,7 @@ function decodeFile(file,update,range) {
 
 async function analyze(files) {
   if (!progress.classList.contains('hidden')) return;
+  dynamicView.clear();
   activeWorker?.terminate();
   errorBox.classList.add('hidden'); results.classList.add('hidden'); warning.classList.add('hidden'); progress.classList.remove('hidden');
   document.querySelector('#progress-title').textContent = files.length === 1 ? `Аналізую ${files[0].name}` : `Аналізую ${files.length} логів`;
@@ -202,6 +203,10 @@ function render() {
   const s = sessions[sessionIndex];
   const platform = firmware(s);
   const ap = platform === 'ArduPilot', inav = platform === 'INAV';
+  const dynamicTab=document.querySelector('[data-view="dyn-view"]');
+  dynamicTab.classList.toggle('hidden',!s.metadata.replay);
+  if (!s.metadata.replay && currentView==='dyn-view') document.querySelector('[data-view="sim-view"]').click();
+  dynamicView.sync(s);
   const tr = s.traces[axisIndex];
   for (const option of baseline.options) {
     option.disabled = !!option.value && (option.value === String(sessionIndex) ||
@@ -375,6 +380,8 @@ function renderPerformance() {
 
 function renderCharts() {
   const s=sessions[sessionIndex], tr=s.traces[axisIndex];
+  document.querySelector('#export-report').disabled=currentView==='dyn-view' && !dynamicView.ready();
+  if (currentView==='dyn-view') return dynamicView.draw(axisIndex);
   if (currentView==='overview-view') return flightAnalysis.overview(s);
   if (currentView==='sim-view') return flightAnalysis.simulate(s,tr);
   if (currentView==='bode-view') return flightAnalysis.bode(tr);
@@ -893,7 +900,7 @@ function exportCurrentReport() {
       copy.getContext('2d').drawImage(chart, 0, 0);
       const card = chart.parentElement;
       copy.title = card.querySelector('.chart-kicker').textContent + ' · ' + card.querySelector('h3').textContent;
-      if (['performance-view','sim-view','bode-view','overview-view'].includes(currentView)) copy.title += ' · ' + [...card.querySelectorAll('.legend span')].map(node => node.textContent).join(' / ');
+      if (['dyn-view','performance-view','sim-view','bode-view','overview-view'].includes(currentView)) copy.title += ' · ' + [...card.querySelectorAll('.legend span')].map(node => node.textContent).join(' / ');
       return copy;
     });
     const notes = [];
@@ -901,6 +908,8 @@ function exportCurrentReport() {
       notes.push(document.querySelector('#overview-title').textContent);
       for (const card of document.querySelectorAll('#overview-status button')) notes.push(card.innerText.replace(/\n/g,' '));
       for (const card of document.querySelectorAll('#priorities button')) notes.push(card.textContent);
+    } else if (currentView==='dyn-view') {
+      notes.push(...dynamicView.notes());
     } else if (currentView==='sim-view' || currentView==='bode-view') {
       for (const fact of section.querySelectorAll('.fact-strip div')) notes.push(fact.innerText.replace(/\n/g,' '));
       notes.push(section.querySelector('.filter-note').textContent);

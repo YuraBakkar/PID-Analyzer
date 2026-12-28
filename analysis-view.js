@@ -280,5 +280,5 @@ const flightAnalysis = (() => {
     const s=sessions[sessionIndex];
     simulate(s,s.traces[axisIndex],true);
   };
-  return {overview,simulate,bode,timeline,paintRange};
+  return {overview,simulate,bode,timeline,paintRange,frequencyChart,legend,facts};
 })();
