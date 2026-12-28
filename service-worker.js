@@ -10,6 +10,7 @@ const APP_SHELL = [
   '/resonances.js',
   '/performance.js',
   '/filters.js',
+  '/ardupilot.js',
   '/wasm/blackbox-decoder.js',
   '/wasm/blackbox-decoder.wasm',
   '/manifest.webmanifest',

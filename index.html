@@ -22,15 +22,15 @@
     <section class="hero">
       <div class="eyebrow"><span>BLACKBOX FLIGHT ANALYSIS</span><span class="version" id="app-version"></span></div>
       <h1>Побач, як налаштований<br><em>твій коптер.</em></h1>
-      <p>Завантаж BBL лог — отримай step response, графіки осей і поведінку throttle в одному місці.</p>
+      <p>Завантаж лог Betaflight (.BBL) або ArduPilot (.BIN) — отримай step response, графіки осей і поведінку throttle в одному місці.</p>
     </section>
 
-    <section id="dropzone" class="dropzone" tabindex="0" aria-label="Завантажити BBL лог">
-      <input id="file" type="file" accept=".bbl,.BBL" multiple>
+    <section id="dropzone" class="dropzone" tabindex="0" aria-label="Завантажити BBL або BIN">
+      <input id="file" type="file" accept=".bbl,.BBL,.bin,.BIN" multiple>
       <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-      <h2>Перетягни сюди BBL файл або кілька логів</h2>
+      <h2>Перетягни сюди один або кілька логів</h2>
       <p>або <button id="browse" class="text-button">обери на комп’ютері</button></p>
-      <div class="upload-meta"><span>.BBL</span><span>дані не завантажуються на сервер</span></div>
+      <div class="upload-meta"><span>.BBL · .BIN</span><span>дані не завантажуються на сервер</span></div>
     </section>
 
     <div id="progress" class="progress hidden">
@@ -54,7 +54,7 @@
         <article class="insight-card"><div class="chart-kicker">АНАЛІЗ PID</div><h3>Що видно у відгуку</h3><div id="response-insights" class="insight-list"></div></article>
         <div class="charts">
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">FLIGHT TRACE</span><h3>PID loop input і gyro</h3></div><span class="chart-unit">°/s</span></div><canvas id="trace-chart"></canvas><div class="legend"><span><i class="line green"></i>PID loop input</span><span><i class="line blue"></i>gyro</span></div></article>
-          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint bf-only">TPA breakpoint показано червоною лінією</span></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">WINDOW RESPONSE</span><h3>Step response за сесією</h3></div><div class="chart-switch"><button class="active" data-response-style="throttle">vs throttle</button><button data-response-style="log-time">vs log time</button></div></div><canvas id="response-throttle-chart"></canvas><canvas id="response-time-chart" class="hidden"></canvas></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">WEIGHTED RESPONSE</span><h3>Step response: low / high input</h3></div><span class="chart-unit">strength</span></div><canvas id="response-chart"></canvas><div class="legend"><span><i class="line blue"></i>input ≤ 500°/s</span><span><i class="line amber"></i>input &gt; 500°/s</span><span class="hint">напівпрозора заливка — розподіл відгуків</span></div></article>
         </div>
@@ -81,7 +81,7 @@
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">D_LPF</span><h3>D до фільтрів і перед TPA</h3></div><span class="chart-unit">нормовано</span></div><canvas id="dlpf-chart"></canvas><div class="legend"></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">MOTOR SATURATION</span><h3>Діапазон команд моторів</h3></div><span class="chart-unit">%</span></div><canvas id="motors-chart"></canvas><div class="legend"></div></article>
         </div>
-        <p class="footnote">Графіки показують поточну сесію від початку логу. У D_LPF кожну криву поділено на власний абсолютний максимум. Порівнюй форму й час, оскільки канали мають різні масштаби.</p>
+        <p class="footnote">Графіки показують поточну сесію від початку логу. <span class="bf-only">У D_LPF кожну криву поділено на власний абсолютний максимум. Порівнюй форму й час, оскільки канали мають різні масштаби.</span></p>
       </section>
       <section id="noise-view" class="report-view hidden">
         <article class="insight-card" id="filter-report" hidden>
@@ -89,7 +89,7 @@
           <h3>Filter Recommendations · <span id="filter-axis"></span></h3>
           <div id="filter-settings"></div>
           <div id="filter-actions" class="insight-list"></div>
-          <p class="filter-note">«—» означає, що значення невідоме. Налаштування спільні для осей. Перед зміною звір усі три осі. Змінюй один параметр за раз і порівнюй логи зі схожими маневрами та рівнями газу. Перевір температуру моторів.</p>
+          <p class="filter-note">«—» означає, що значення невідоме. Перед зміною звір усі три осі. Змінюй один параметр за раз і порівнюй логи зі схожими маневрами та рівнями газу. Перевір температуру моторів.</p>
         </article>
         <details class="peak-guide" id="noise-details">
           <summary>Детальний аналіз шуму й ослаблення</summary>
@@ -104,7 +104,7 @@
         <div class="noise-controls">
           <div><strong>Noise plot limits</strong><span>Границі кольорових шкал, як у старому CLI</span></div>
           <label>Gyro до / після <input type="number" step="any" data-bound="0" value="1"> – <input type="number" step="any" data-bound="1" value="10.1"></label>
-          <label>Debug <input type="number" step="any" data-bound="2" value="1"> – <input type="number" step="any" data-bound="3" value="100"></label>
+          <label class="bf-only">Debug <input type="number" step="any" data-bound="2" value="1"> – <input type="number" step="any" data-bound="3" value="100"></label>
           <label>D-term <input type="number" step="any" data-bound="4" value="1"> – <input type="number" step="any" data-bound="5" value="100"></label>
           <label>Gyro spectrum <input type="number" step="any" data-bound="6" value="0"> – <input type="number" step="any" data-bound="7" value="4"></label>
           <button id="auto-limits" type="button">Auto</button>
@@ -121,14 +121,14 @@
           <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">DEBUG</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-debug-chart"></canvas><div class="peak-list"></div></article>
           <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">D-TERM NOISE</span><h3>Frequency × throttle</h3></div><span class="chart-unit">наведи курсор · log color</span></div><canvas id="noise-d-chart"></canvas><div class="peak-list"></div></article>
           <article class="chart-card"><div class="chart-title"><div><span class="chart-kicker">FILTER TRANSMISSION</span><h3>Середній спектр і пропускання</h3></div><span class="chart-unit">a.u. / %</span></div><canvas id="filter-chart"></canvas></article>
-          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE TRACE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="noise-throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint">TPA breakpoint показано червоною лінією</span></div></article>
+          <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE TRACE</span><h3>Throttle протягом логу</h3></div><span class="chart-unit">%</span></div><canvas id="noise-throttle-chart"></canvas><div class="legend"><span><i class="line amber"></i>throttle</span><span class="hint bf-only">TPA breakpoint показано червоною лінією</span></div></article>
           <article class="chart-card wide"><div class="chart-title"><div><span class="chart-kicker">THROTTLE DISTRIBUTION</span><h3>Usage across throttle</h3></div><span class="chart-unit">% of samples</span></div><canvas id="throttle-hist-chart"></canvas></article>
         </div>
         <article class="metadata-card"><div class="chart-kicker">BLACKBOX HEADER</div><div id="metadata-grid" class="metadata-grid"></div></article>
-        <p class="footnote">Частота по горизонталі, throttle по вертикалі; наведи курсор, щоб побачити частоту, throttle та рівень спектра. Кандидати частот — підказка для перевірки, не готові значення фільтра. Noise spectra use 0.3 s Hann windows and 16× overlap; останні приблизно 2 s відкидаються.</p>
+        <p class="footnote">Частота по горизонталі, throttle по вертикалі; наведи курсор, щоб побачити частоту, throttle та рівень спектра. Кандидати частот — підказка для перевірки, не готові значення фільтра. Для спектрів використовуються вікна Hann по 0,3 с. <span class="bf-only">Останні приблизно 2 с відкидаються.</span></p>
       </section>
     </section>
-    <footer><span>PID Analyzer · BBL обробляється на цьому пристрої</span><a href="https://github.com/betaflight/blackbox-tools">Decoder: blackbox-tools</a></footer>
+    <footer><span>PID Analyzer · BBL / BIN обробляються на цьому пристрої</span><a href="https://github.com/betaflight/blackbox-tools">BBL · blackbox-tools</a></footer>
   </main>
   <dialog id="chart-viewer"></dialog>
   <script src="/version.js"></script>

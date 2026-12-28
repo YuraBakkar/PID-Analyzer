@@ -187,15 +187,35 @@ async function analyze(files) {
 }
 function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function render() {
-  for (const option of baseline.options) option.disabled = option.value === String(sessionIndex);
-  if (baseline.value === String(sessionIndex)) baseline.value = '';
   const s = sessions[sessionIndex];
+  const ap = s.metadata.fwType === 'ArduPilot';
+  for (const option of baseline.options) {
+    option.disabled = !!option.value && (option.value === String(sessionIndex) ||
+      (sessions[Number(option.value)].metadata.fwType === 'ArduPilot') !== ap);
+  }
+  if (baseline.selectedOptions[0]?.disabled) baseline.value = '';
+  results.classList.toggle('ardupilot', ap);
+  results.classList.toggle('no-throttle', ap && !s.metadata.throttle);
+  document.querySelector('#performance-view .chart-kicker').textContent = (ap ? 'ARDUPILOT' : 'BETAFLIGHT') + ' · PID PERFORMANCE';
+  document.querySelector('#filter-report .chart-kicker').textContent = ap ? 'ARDUPILOT · INS / RATE PID' : 'BETAFLIGHT · PID TUNING → FILTER SETTINGS';
+  document.querySelector('.metadata-card .chart-kicker').textContent = ap ? 'DATAFLASH · PARM' : 'BLACKBOX HEADER';
+  document.querySelector('#dlpf-chart').parentElement.classList.toggle('hidden', ap);
+  document.querySelector('#noise-debug-chart').parentElement.classList.toggle('hidden', ap);
+  document.querySelector('#noise-details').classList.toggle('hidden', ap);
+  document.querySelector('#noise-gyro-chart').parentElement.querySelector('h3').textContent = ap ? 'Гіроскоп · ' + s.traces[axisIndex].gyroPrefix : 'Після фільтрації';
+  document.querySelector('#noise-gyro-chart').parentElement.querySelector('.chart-kicker').textContent = ap ? 'ARDUPILOT GYRO' : 'FILTERED GYRO';
   document.querySelector('#report-name').textContent = s.sourceName;
   const tr = s.traces[axisIndex];
   const averageQuality = tr.quality.length ? tr.quality.reduce((sum, value) => sum + value, 0) / tr.quality.length : 0;
   document.querySelector('#stats').innerHTML = `<div class="stat"><span>Тривалість сесії</span><strong>${s.duration.toFixed(1)} <small>сек</small></strong></div><div class="stat"><span>Частота семплів</span><strong>${s.sampleRate.toLocaleString('uk-UA')} <small>Hz</small></strong></div><div class="stat"><span>Рядків даних</span><strong>${s.rows.toLocaleString('uk-UA')}</strong></div><div class="stat"><span>Вікон response</span><strong>${tr.windows.total} <small>усього</small></strong></div><div class="stat"><span>Придатні вікна</span><strong>${tr.windows.eligible} <small>input &gt; 20°/s</small></strong></div><div class="stat"><span>Low / high windows</span><strong>${tr.windows.low} / ${tr.windows.high}</strong></div><div class="stat"><span>Середня вага якості</span><strong>${(averageQuality * 100).toFixed(0)}<small>%</small></strong></div><div class="stat"><span>P gain</span><strong>${tr.p || '—'}</strong></div>`;
   const meta = s.metadata;
-  const details = [
+  const details = ap ? [
+    ['Firmware',meta.version || 'ArduPilot'], ['Ціль / вимірювання',meta.source],
+    ['Газ',meta.throttle], ['Спектр',tr.gyroPrefix],
+    ...['roll','pitch','yaw'].map((axis,i)=>[AXIS_LABELS[i]+' · P / I / D',meta[axis+'PID']]),
+    ...Object.entries(meta.p).filter(([key])=>/^INS_(GYRO_FILTER|HNTC[H2]_(ENABLE|FREQ|MODE|BW|ATT|REF|HMNCS)|RAW_LOG_OPT|LOG_BAT_OPT)$/.test(key))
+      .map(([key,value])=>[key,String(value)])
+  ] : [
     ['Firmware', `${meta.fwType} ${meta.version}`], ['Firmware date', meta.date], ['Craft', meta.craftName], ['PID roll / pitch / yaw', `${meta.rollPID} / ${meta.pitchPID} / ${meta.yawPID}`],
     ['RC rate / expo', `${meta.rcRate} / ${meta.rcExpo}`], ['Yaw rate / expo', `${meta.rcYawRate} / ${meta.rcYawExpo}`],
     ['Rates', meta.rates], ['Deadband / yaw', `${meta.deadBand} / ${meta.yawDeadBand}`], ['Throttle min / TPA / max', `${meta.minThrottle} / ${meta.tpa_breakpoint} / ${meta.maxThrottle}`],
@@ -255,7 +275,7 @@ function renderPerformance() {
   const session = sessions[sessionIndex], trace = session.traces[axisIndex];
   const data = trace.performanceData;
   const reference = baseline.value ? sessions[Number(baseline.value)] : null;
-  const format = value => Number.isFinite(value) ? value.toFixed(2) : '—';
+  const format = value => Number.isFinite(value) ? (trace.ardu && value && Math.abs(value) < 0.1 ? value.toPrecision(3) : value.toFixed(2)) : '—';
   const header = AXIS_LABELS.map((label, i) => `<th class="${i === axisIndex ? 'chosen' : ''}">${label}</th>`).join('');
   const rows = performanceRows.map(([key, label]) => {
     const shared = key === 'upper' || key === 'lower';
@@ -280,13 +300,14 @@ function renderPerformance() {
   }
   document.querySelector('#metric-source').textContent = describe(session) + (reference ? ' / Попередня сесія · ' + describe(reference) : '');
   const hints = [];
-  if (!data?.source || !trace.filteredPrefix) hints.push(insightItem('caution', 'Неповний запис', 'Для оцінки відстеження потрібні gyro після фільтрів і setpoint або axisP з відомим P.'));
+  if (trace.ardu) hints.push(...trace.pidAdvice.map(a=>insightItem(a.kind,a.title,a.text)));
+  else if (!data?.source || !trace.filteredPrefix) hints.push(insightItem('caution', 'Неповний запис', 'Для оцінки відстеження потрібні gyro після фільтрів і setpoint або axisP з відомим P.'));
   else if (data.source === 'P') hints.push(insightItem('caution', 'Ціль реконструйована', 'Помилка оцінена за P. Зміна підсилення під час польоту може спотворити результат.'));
   if (reference && data?.source !== reference.traces[axisIndex].performanceData?.source) hints.push(insightItem('caution', 'Різні джерела команди', 'Різницю метрик не можна приписати лише змінам PID.'));
   if (session.motors?.upper > 0) hints.push(insightItem('info', 'Мотори біля верхньої межі', 'Зістав піки помилки з командами моторів. Поблизу максимуму може бракувати запасу для корекції.'));
-  if (data?.metrics.overshoot > 15) hints.push(insightItem('caution', 'Переліт понад 15%', 'Звір зупинки після маневрів з графіками P, D і Feedforward. Перед зміною демпфування перевір шум D-term.'));
+  if (!trace.ardu && data?.metrics.overshoot > 15) hints.push(insightItem('caution', 'Переліт понад 15%', 'Звір зупинки після маневрів з графіками P, D і Feedforward. Перед зміною демпфування перевір шум D-term.'));
   if (data?.errorPeak) hints.push(insightItem('info', 'Коливання помилки', `Порівняй смугу біля ${format(data.errorPeak)} Hz зі спектрами Gyro та D-term. Частота сама по собі не визначає причину.`));
-  hints.push(insightItem('hint', 'I та Feedforward', 'Перевір, чи довго I залишається великим після маневру і чи збігається переліт з імпульсом F. За одним максимумом I підсилення не визначити.'));
+  if (!trace.ardu) hints.push(insightItem('hint', 'I та Feedforward', 'Перевір, чи довго I залишається великим після маневру і чи збігається переліт з імпульсом F. За одним максимумом I підсилення не визначити.'));
   document.querySelector('#performance-hints').innerHTML = hints.join('');
 
   const series = data?.series || {};
@@ -305,12 +326,12 @@ function renderPerformance() {
     }
     if (!active.length) legend.textContent = empty;
     drawChart(canvas, active.map(([, points, color]) => ({ points, color })), {
-      empty: 'Немає даних', formatY: value => Number(value.toFixed(2)).toString(),
+      empty: 'Немає даних', formatY: value => Number(value.toFixed(trace.ardu && id === 'terms' ? 5 : 2)).toString(),
       formatX: value => value.toFixed(1) + 's', rightMargin: 24
     });
   }
   const blue = '#7aa7ef', green = '#6ac582', amber = '#e9bc71';
-  chart('tracking', [[data?.source === 'P' ? 'Оцінка через P' : 'Setpoint', series.target, green], ['Gyro', series.gyro, blue]], 'Потрібні setpoint і gyro.');
+  chart('tracking', [[trace.ardu ? data.source : data?.source === 'P' ? 'Оцінка через P' : 'Setpoint', series.target, green], ['Gyro', series.gyro, blue]], 'Потрібні setpoint і gyro.');
   chart('error', [['Ціль − gyro', series.error, amber]], 'Бракує цілі або gyro після фільтрації.');
   chart('terms', ['P','I','D','F'].map((term, i) => [term === 'F' ? 'Feedforward' : term, series[term], [green,blue,amber,'#ff9bd5'][i]]), 'Бракує запису PID.');
   chart('dlpf', series.before && series.after ? [['До фільтрів', series.before, amber], ['Після DMin/DMax, до TPA', series.after, blue]] : [],
@@ -367,6 +388,10 @@ function renderInsights() {
       `<div><strong>${escapeHtml(label)}</strong>${escapeHtml(value)}</div>`).join('');
     document.querySelector('#filter-actions').innerHTML = report.actions.map(item =>
       insightItem(item.kind, item.title, item.text)).join('');
+  }
+  if (trace.ardu) {
+    responseBox.innerHTML = trace.pidAdvice.map(a=>insightItem(a.kind,a.title,a.text)).join('');
+    return;
   }
   const selectedWindows = trace.windows.low + trace.windows.high;
   const low = responseMetrics(trace.lowResponse, trace.responseTime);
@@ -475,18 +500,19 @@ function renderPeaks(canvas, plot) {
 function renderResponse() {
   const s = sessions[sessionIndex], tr = s.traces[axisIndex];
   const traceLabel = document.querySelector('#trace-chart').parentElement.querySelector('.legend span');
-  traceLabel.lastChild.textContent = tr.performanceData?.source === 'setpoint' ? 'Setpoint' : tr.performanceData?.source === 'P' ? 'Оцінка через P' : 'Ціль недоступна';
+  traceLabel.lastChild.textContent = tr.ardu && tr.performanceData.source ? tr.performanceData.source : tr.performanceData?.source === 'setpoint' ? 'Setpoint' : tr.performanceData?.source === 'P' ? 'Оцінка через P' : 'Ціль недоступна';
   const missingTarget = tr.performanceData && !tr.performanceData.source;
   drawChart(document.querySelector('#trace-chart'), [{ points: missingTarget ? [] : tr.samples.map(p => [p[0], p[1]]), color: '#6ac582' }, { points: tr.samples.map(p => [p[0], p[2]]), color: '#7aa7ef' }], { yDomain: [-tr.traceLimit * 1.1, tr.traceLimit * 1.1], formatX: x => `${x.toFixed(0)}s` });
-  drawChart(document.querySelector('#throttle-chart'), [{ points: tr.samples.map(p => [p[0], p[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
-  if (missingTarget) {
+  drawChart(document.querySelector('#throttle-chart'), [{ points: tr.samples.map(p => [p[0], p[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: tr.ardu ? [] : [tr.tpaPercent], formatX: x => `${x.toFixed(0)}s`, formatY: y => `${Math.round(y)}` });
+  if (missingTarget || (tr.ardu && tr.sampleRate < 50)) {
     const windowChart = responseStyle === 'throttle' ? '#response-throttle-chart' : '#response-time-chart';
     for (const selector of [windowChart, '#response-chart']) {
-      drawChart(document.querySelector(selector), [], { empty: 'Ціль недоступна' });
+      drawChart(document.querySelector(selector), [], { empty: missingTarget ? 'Ціль недоступна' : 'Частота запису нижча за 50 Hz' });
     }
     return;
   }
-  if (responseStyle === 'throttle') drawHeatmap(document.querySelector('#response-throttle-chart'), tr.throttleResponse.values, tr.throttleResponse.rows, tr.throttleResponse.columns, tr.throttleResponse.throttleEdges, tr.throttleResponse.time, { yMax: 0.5, valueMin: 0, valueMax: 2, xMin: 0, xMax: 100, xFormat: value => `${value.toFixed(0)}%`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
+  if (responseStyle === 'throttle' && tr.ardu && !s.metadata.throttle) drawChart(document.querySelector('#response-throttle-chart'), [], {empty:'Газ не записано. Вибери vs log time.'});
+  else if (responseStyle === 'throttle') drawHeatmap(document.querySelector('#response-throttle-chart'), tr.throttleResponse.values, tr.throttleResponse.rows, tr.throttleResponse.columns, tr.throttleResponse.throttleEdges, tr.throttleResponse.time, { yMax: 0.5, valueMin: 0, valueMax: 2, xMin: 0, xMax: 100, xFormat: value => `${value.toFixed(0)}%`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
   else drawHeatmap(document.querySelector('#response-time-chart'), tr.responseByTime, tr.responseTime.length, tr.avgWindowTime.length, tr.avgWindowTime, tr.responseTime, { yMin: 0, yMax: 0.5, valueMin: 0, valueMax: 2, xMin: tr.avgWindowTime[0] || 0, xMax: tr.avgWindowTime.at(-1) || 1, xFormat: value => `${value.toFixed(1)}s`, yFormat: value => `${Math.round(value * 1000)}ms`, yLabel: 'response time' });
   drawResponseDensity(document.querySelector('#response-chart'), tr);
 }
@@ -689,8 +715,8 @@ function drawResponseDensity(canvas, trace) {
 function renderNoise() {
   const session = sessions[sessionIndex], tr = session.traces[axisIndex];
   const configs = [
-    ['noise-raw-chart', tr.noiseRaw, noiseBounds[0], tr.rawPrefix ? 'Немає сигналу до фільтрів' : 'Канал gyroUnfilt відсутній'],
-    ['noise-gyro-chart', tr.filteredPrefix || !('filteredPrefix' in tr) ? tr.noiseGyro : null, noiseBounds[0], tr.filteredPrefix ? 'Немає сигналу після фільтрів' : 'Канал gyroADC відсутній'],
+    ['noise-raw-chart', tr.noiseRaw, noiseBounds[0], tr.rawPrefix ? 'Немає сигналу до фільтрів' : tr.ardu ? 'Немає GYR / ISB до фільтрації' : 'Канал gyroUnfilt відсутній'],
+    ['noise-gyro-chart', tr.filteredPrefix || !('filteredPrefix' in tr) ? tr.noiseGyro : null, noiseBounds[0], tr.filteredPrefix ? 'Немає сигналу після фільтрів' : tr.ardu ? 'Немає другого каналу gyro' : 'Канал gyroADC відсутній'],
     ['noise-debug-chart', tr.noiseDebug, noiseBounds[1], 'Немає сигналу Debug'],
     ['noise-d-chart', tr.noiseD, noiseBounds[2], 'Немає сигналу D-term']
   ];
@@ -698,9 +724,11 @@ function renderNoise() {
     const canvas = document.getElementById(id);
     const source = id === 'noise-raw-chart' ? tr.rawPrefix : id === 'noise-gyro-chart' ? tr.filteredPrefix : null;
     canvas.parentElement.querySelector('.chart-unit').textContent = source || (plot ? 'log color' : '—');
-    drawNoiseHeatmap(canvas, plot, bounds, empty, plot?.analysis?.peaks);
+    if (tr.ardu && !session.metadata.throttle) drawChart(canvas,[],{empty:'Газ не записано'});
+    else if (tr.ardu && plot && !plot.histSum && tr.sampleRate < 50 && id !== 'noise-debug-chart') drawChart(canvas,[],{empty:'Замала частота запису або немає сигналу'});
+    else drawNoiseHeatmap(canvas, plot, bounds, empty, plot?.analysis?.peaks);
   }
-  drawChart(document.querySelector('#noise-throttle-chart'), [{ points: tr.samples.map(point => [point[0], point[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: value => `${value.toFixed(0)}s`, formatY: value => `${Math.round(value)}` });
+  drawChart(document.querySelector('#noise-throttle-chart'), [{ points: tr.samples.map(point => [point[0], point[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: tr.ardu ? [] : [tr.tpaPercent], formatX: value => `${value.toFixed(0)}s`, formatY: value => `${Math.round(value)}` });
   drawAttenuation(tr);
   drawFilterChart(document.querySelector('#filter-chart'), tr, noiseBounds[3]);
   drawThrottleHistogram(document.querySelector('#throttle-hist-chart'), tr);
@@ -708,6 +736,7 @@ function renderNoise() {
 }
 
 function missingPair(trace) {
+  if (trace.ardu) return 'Потрібні синхронні вимірювання GYR до і після фільтрів тієї самої IMU.';
   if (!('filteredPrefix' in trace)) return 'Онови сторінку й відкрий лог повторно для порівняння каналів.';
   if (!trace.filteredPrefix) return 'Бракує gyroADC після фільтрації. За сигналом до фільтрів неможливо оцінити залишковий шум.';
   if (!trace.rawPrefix) return 'Бракує gyroUnfilt. Для наступного логу ввімкни запис обох каналів gyro. Debug залежить від обраного режиму.';
@@ -766,6 +795,11 @@ function drawAttenuation(trace) {
 
 function drawFilterChart(canvas, trace, bounds) {
   const spectrum = trace.meanGyroSpectrum;
+  if (trace.ardu && !trace.noiseGyro.histSum) {
+    canvas.parentElement.querySelector('h3').textContent = 'Середній спектр';
+    drawChart(canvas, [], {empty:'Немає достатньо частого запису gyro'});
+    return;
+  }
   const points = Array.from(spectrum, (value, i) => [trace.noiseGyro.frequencies[i], value]);
   drawChart(canvas, [{ points, color: '#7aa7ef', width: 1.6 }], { yDomain: bounds, rightMargin: 35, formatX: x => `${x.toFixed(0)}Hz`, formatY: y => y.toFixed(1) });
   const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, ctx = canvas.getContext('2d');
@@ -809,7 +843,7 @@ function drawThrottleHistogram(canvas, trace) {
     ctx.fillStyle = '#e9bc7180'; ctx.fillRect(m.l + i * barW, m.t + ph - bh, Math.max(1, barW - 0.5), bh);
   }
   const x = m.l + trace.tpaPercent / 100 * pw;
-  ctx.strokeStyle = '#df7770'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke(); ctx.setLineDash([]);
+  if (!trace.ardu) { ctx.strokeStyle = '#df7770'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, m.t + ph); ctx.stroke(); ctx.setLineDash([]); }
   for (let i = 0; i <= 4; i++) { ctx.fillStyle = '#7c8980'; ctx.textAlign = 'center'; ctx.fillText(`${i * 25}%`, m.l + pw * i / 4, h - 7); }
 }
 
@@ -862,7 +896,7 @@ function exportCurrentReport() {
       top += chart.height + 36;
     }
   }
-  ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText('Blackbox header', 24, top + 22); top += 42;
+  ctx.fillStyle = '#a8e5b6'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(sessions[sessionIndex].metadata.fwType === 'ArduPilot' ? 'DataFlash · PARM' : 'Blackbox header', 24, top + 22); top += 42;
   ctx.font = '12px sans-serif';
   metadata.forEach(([label, value], i) => {
     const column = i < metadataRows ? 0 : 1, row = i < metadataRows ? i : i - metadataRows;

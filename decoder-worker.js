@@ -1,3 +1,4 @@
+import { decodeArduPilot, imuWindows, pidChannels, recommendations } from '/ardupilot.js';
 import { filterRecommendations } from '/filters.js';
 import { performanceReport, motors, isDLowpass } from '/performance.js';
 let analyzeResonances;
@@ -321,8 +322,7 @@ function deconvolveWindows(input, gyro, time, windows, frameLength, responseLeng
   return { responses, maxInput, maxThrottle, avgTime, avgInput };
 }
 
-function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow) {
-  const trim = Math.floor(16 * 2 / 0.3);
+function noiseSpectrum(time, throttle, signal, windows, frameLength, onWindow, trim = Math.floor(16 * 2 / 0.3)) {
   const active = windows.slice(0, Math.max(0, windows.length - trim));
   const fftLength = frameLength + (1024 - frameLength % 1024);
   const frequencyCount = fftLength / 2 + 1;
@@ -450,7 +450,8 @@ function analyzeTrace(rows, index, header, axis, report) {
   const scale = header.highResolution === '1' ? 10 : 1;
   const targetRecorded = targetIndex !== undefined && rows.every(row => Number.isFinite(row[targetIndex]));
   const pRecorded = pIndex !== undefined && rows.every(row => Number.isFinite(row[pIndex]));
-  const source = targetRecorded ? 'setpoint' : filteredPrefix && pRecorded && pGain > 0 ? 'P' : null;
+  const ardu = header.fwType === 'ArduPilot';
+  const source = ardu ? (targetRecorded ? header.source : null) : targetRecorded ? 'setpoint' : filteredPrefix && pRecorded && pGain > 0 ? 'P' : null;
   const mixerIndex = index['setpoint[3]'];
   const throttle = new Float64Array(rows.length), time = new Float64Array(rows.length);
   const gyro = new Float64Array(rows.length), pterm = new Float64Array(rows.length), dterm = new Float64Array(rows.length), debug = new Float64Array(rows.length);
@@ -470,14 +471,18 @@ function analyzeTrace(rows, index, header, axis, report) {
   }
   const signals = [input, gyro, throttle, dterm, debug, pidSum];
   if (raw) signals.push(raw);
+  if (ardu) {
+    const offset = time[0];
+    for (let i = 0; i < time.length; i++) time[i] -= offset;
+  }
   const equalized = equalize(time, signals);
   const t = equalized.time, [u, g, thr, d, dbg] = equalized.signals;
   if (t.length < 4) throw new Error(`У сесії лише ${t.length} коректних рядків; потрібно щонайменше 4 для аналізу ${axisName}.`);
   const dt = t[1] - t[0], rate = 1 / dt;
   const frameLength = Math.floor(rate), responseLength = Math.floor(0.5 * rate);
-  const noiseFrameLength = Math.floor(0.3 * rate);
+  const noiseFrameLength = Math.max(ardu ? 3 : 0, Math.floor(0.3 * rate));
   if (frameLength < 2 || noiseFrameLength < 2 || responseLength < 2) throw new Error(`Частота семплів надто низька для ${axisName}.`);
-  const starts = traceWindows({ time: t }, frameLength, 16);
+  const starts = ardu && (rate < 50 || !source) ? [] : traceWindows({ time: t }, frameLength, 16);
   const responseTime = Float64Array.from({ length: responseLength }, (_, i) => i * dt);
   const deconvolved = deconvolveWindows(u, g, t, starts, frameLength, responseLength, dt, stage(0.02, 0.46, 'Розрахунок відгуку'));
   const maxThrottleWindow = new Float64Array(starts.length);
@@ -517,25 +522,20 @@ function analyzeTrace(rows, index, header, axis, report) {
   report(0.50, 'Розподіл відгуків');
   const lowResponse = weightedMode(deconvolved.responses, lowSelected, responseTime);
   const highResponse = high.some(Boolean) ? weightedMode(deconvolved.responses, highSelected, responseTime) : null;
-  const noiseStarts = traceWindows({ time: t }, noiseFrameLength, 16);
-  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'));
+  const noiseStarts = ardu && (rate < 50 || !source) ? [] : traceWindows({ time: t }, noiseFrameLength, 16);
+  const noiseGyro = noiseSpectrum(t, thr, g, noiseStarts, noiseFrameLength, stage(0.54, 0.66, 'Спектр Gyro'), ardu ? 0 : undefined);
   const noiseRaw = raw
     ? noiseSpectrum(t, thr, equalized.signals.at(-1), noiseStarts, noiseFrameLength, stage(0.66, 0.77, 'Gyro до фільтрів'))
     : filteredPrefix ? null : noiseGyro;
-  const noiseD = noiseSpectrum(t, thr, d, noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'));
-  const noiseDebug = noiseSpectrum(t, thr, dbg, noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'));
+  const noiseD = noiseSpectrum(t, thr, d, ardu && dIndex === undefined ? [] : noiseStarts, noiseFrameLength, stage(raw ? 0.77 : 0.66, 0.88, 'Спектр D-term'), ardu ? 0 : undefined);
+  const noiseDebug = noiseSpectrum(t, thr, dbg, ardu ? [] : noiseStarts, noiseFrameLength, stage(0.88, 0.99, 'Спектр Debug'));
   // Arbitrary debug modes and raw ADC counts can use unrelated units.
   const comparison = filteredPrefix && rawPrefix === 'gyroUnfilt' && noiseRaw.histSum > 0 && noiseGyro.histSum > 0
     ? compareGyro(noiseRaw, noiseGyro) : null;
   // Keep the legacy diagnostic ratio separately, without interpreting debug as gyro.
   const filterTransmission = !isDLowpass(header) && filteredPrefix && noiseDebug.histSum > 0
     ? compareGyro(noiseDebug, noiseGyro, false).transmission : new Float64Array(noiseGyro.rows).fill(NaN);
-  const meanGyroSpectrum = new Float64Array(noiseGyro.rows);
-  for (let f = 0; f < noiseGyro.rows; f++) {
-    let sum = 0;
-    for (let b = 0; b < 101; b++) sum += noiseGyro.smooth[f * 101 + b];
-    meanGyroSpectrum[f] = sum / 101;
-  }
+  const meanGyroSpectrum = meanSpectrum(noiseGyro);
   const histThrottle = histogram1d(thr, 100, 0, 100);
   let sampleTotal = 0;
   for (const value of histThrottle) sampleTotal += value;
@@ -556,10 +556,10 @@ function analyzeTrace(rows, index, header, axis, report) {
     avgTime: deconvolved.avgTime
   };
   const performanceData = performanceReport(rows, index, header, axis, time, input, gyro, source, filteredPrefix,
-    windowsMeta.low >= 10 ? lowResponse : null, responseTime);
-  if (source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
+    windowsMeta.low >= 10 && (!ardu || rate >= 50) ? lowResponse : null, responseTime);
+  if ((!ardu || rate > 200) && source && filteredPrefix && (throttleIndex !== undefined || mixerIndex !== undefined)) {
     const error = Float64Array.from(u, (value, i) => value - g[i]);
-    const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'));
+    const spectrum = noiseSpectrum(t, thr, error, noiseStarts, noiseFrameLength, stage(0.99, 1, 'Спектр помилки'), ardu ? 0 : undefined);
     performanceData.errorPeak = spectrum.analysis?.peaks[0]?.frequency;
   }
   report(1, 'Готово');
@@ -617,6 +617,52 @@ function summarizeSession(csvText, name, header, report) {
   };
 }
 
+function meanSpectrum(noiseGyro) {
+  const meanGyroSpectrum = new Float64Array(noiseGyro.rows);
+  for (let f = 0; f < noiseGyro.rows; f++) {
+    let sum = 0;
+    for (let b = 0; b < 101; b++) sum += noiseGyro.smooth[f * 101 + b];
+    meanGyroSpectrum[f] = sum / 101;
+  }
+  return meanGyroSpectrum;
+}
+
+function analyzeDataFlash(bytes,report) {
+  const {rows,index,metadata,streams,warnings,motorRows,motorIndex,pid}=decodeArduPilot(bytes,report);
+  const pre=imuWindows(streams.pre,rows,index);
+  const post=imuWindows(streams.after || streams.signal,rows,index);
+  const aligned=pre && post && pre.rate===post.rate && pre.windows.length===post.windows.length &&
+    pre.windows.every(({start},j)=>Math.abs(pre.stream[0][start]-post.stream[0][post.windows[j].start])<=500000/pre.rate);
+  const traces=AXES.map((name,i)=>{
+    const progress=(f,text)=>report(0.18+0.81*(i+f)/3,name+' · '+text);
+    const tr=analyzeTrace(rows,index,metadata,i,(f,text)=>progress(f*0.76,text));
+    pidChannels(tr,pid[i],rows[0][0],rows.at(-1)[0]);
+    tr.ardu=true;
+    tr.tpaPercent=null;
+    tr.filteredPrefix=metadata.source==='IMU'?null:metadata.source;
+    tr.rawPrefix=pre?streams.raw:null;
+    const spectrum=(imu,start)=>noiseSpectrum([0,1/imu.rate],imu.throttle,imu.stream[i+1],imu.windows,imu.length,
+      f=>progress(start+f*0.11,'Спектр IMU'),0);
+    if (pre) tr.noiseRaw=spectrum(pre,0.76);
+    if (post) {
+      tr.noiseGyro=spectrum(post,0.87);
+      tr.filteredPrefix=streams.filtered || streams.unknown+' · етап невідомий';
+    } else if (metadata.source==='IMU' && pre) tr.noiseGyro=tr.noiseRaw;
+    else if (metadata.source==='IMU') tr.filteredPrefix='IMU · короткі пакети';
+    tr.gyroPrefix=tr.filteredPrefix || tr.rawPrefix;
+    if (aligned && tr.noiseRaw.histSum && tr.noiseGyro.histSum) tr.comparison=compareGyro(tr.noiseRaw,tr.noiseGyro);
+    tr.meanGyroSpectrum=meanSpectrum(tr.noiseGyro);
+    tr.filters=recommendations(tr,metadata,i);
+    return tr;
+  });
+  const time=traces[0];
+  const motorData=motorRows.length?motors(motorRows,motorIndex,metadata):null;
+  if (motorData) for (const point of motorData.points) point[0]+=motorRows[0][0]/1e6;
+  const session={name:'ArduPilot · '+metadata.source,metadata,duration:time.timeEnd-time.timeStart,
+    sampleRate:Math.round(time.sampleRate),rows:rows.length,motors:motorData,traces,automaticLimits:calculateAutomaticLimits(traces)};
+  return {sessions:[session],failures:warnings};
+}
+
 let decoderPromise;
 function getDecoder() {
   if (!decoderPromise) decoderPromise = createBlackboxDecoder({ print: () => {}, printErr: message => postMessage({ type: 'log', text: message }) });
@@ -624,7 +670,7 @@ function getDecoder() {
 }
 
 async function analyzeFile(file) {
-  if (!/\.bbl$/i.test(file.name)) throw new Error('Потрібен файл із розширенням .BBL.');
+  if (!/\.(bbl|bin)$/i.test(file.name)) throw new Error('Потрібен файл .BBL або .BIN.');
   let lastSent = -Infinity, lastText;
   function report(fraction, text) {
     const now = performance.now();
@@ -638,6 +684,11 @@ async function analyzeFile(file) {
     ({ analyzeResonances } = await import('/resonances.js'));
   } catch (error) {
     console.error('Could not load resonance analysis', error);
+  }
+  if (/\.bin$/i.test(file.name)) {
+    const data=analyzeDataFlash(new Uint8Array(await file.arrayBuffer()),report);
+    postMessage({type:'done',name:file.name,...data});
+    return;
   }
   const module = await getDecoder();
   report(0.03, 'Читання BBL…');
