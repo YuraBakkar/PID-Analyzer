@@ -1,4 +1,4 @@
-import { analyzeResonances } from '/resonances.js';
+let analyzeResonances;
 import createBlackboxDecoder from '/wasm/blackbox-decoder.js';
 
 const AXES = ['roll', 'pitch', 'yaw'];
@@ -352,14 +352,21 @@ function noiseSpectrum(time, throttle, signal, windows, frameLength) {
   }
   const step = maxFreq / (frequencyCount - 1);
   const frequencies = Float64Array.from({ length: frequencyCount }, (_, i) => i * step);
-  const analysis = analyzeResonances(hist, throttleCounts, step, frequencyCount);
+  let analysis;
+  try {
+    analysis = analyzeResonances?.(hist, throttleCounts, step, frequencyCount);
+  } catch (error) {
+    console.error('Resonance analysis failed', error);
+  }
   const throttleEdges = Float64Array.from({ length: 102 }, (_, i) => i * 100 / 101);
   const limitMask = normalizedMask(Float64Array.from({ length: frequencyCount }, (_, i) => Math.min(100, Math.max(100 - 1e-9, frequencies[i]))));
   let max = 0;
   for (let f = 0; f < frequencyCount; f++) for (let thr = 0; thr < 101; thr++) max = Math.max(max, smooth[f * 101 + thr] * limitMask[f]);
   let histSum = 0;
   for (const value of hist) histSum += value;
-  return { analysis, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, throttleEdges, throttleCounts, max, histSum };
+  // Tabs opened before the PWA update still read frequencyEdges.
+  const frequencyEdges = Float64Array.from({ length: frequencyCount + 1 }, (_, i) => i * maxFreq / frequencyCount);
+  return { analysis, step, hist, smooth, rows: frequencyCount, columns: 101, frequencies, frequencyEdges, throttleEdges, throttleCounts, max, histSum };
 }
 
 function analyzeTrace(rows, index, header, axis, progressLabel) {
@@ -541,6 +548,11 @@ function getDecoder() {
 async function analyzeFile(file) {
   if (!/\.bbl$/i.test(file.name)) throw new Error('Потрібен файл із розширенням .BBL.');
   postMessage({ type: 'progress', text: 'Завантажую WebAssembly decoder…' });
+  try {
+    ({ analyzeResonances } = await import('/resonances.js'));
+  } catch (error) {
+    console.error('Could not load resonance analysis', error);
+  }
   const module = await getDecoder();
   postMessage({ type: 'progress', text: 'Декодую BBL у браузері…' });
   const bytes = new Uint8Array(await file.arrayBuffer());

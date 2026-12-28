@@ -69,14 +69,14 @@ async function analyze(files) {
       document.querySelector('#progress-copy').textContent = `Файл ${i + 1} з ${files.length}: обробка локально у браузері`;
       try {
         const data = await new Promise((resolve, reject) => {
-          activeWorker = new Worker('/decoder-worker.js', { type: 'module' });
+          activeWorker = new Worker(`/decoder-worker.js?v=${APP_VERSION}`, { type: 'module' });
           activeWorker.onmessage = event => {
             const message = event.data;
             if (message.type === 'progress') document.querySelector('#progress-copy').textContent = `Файл ${i + 1} з ${files.length}: ${message.text}`;
             if (message.type === 'done') resolve(message);
             if (message.type === 'error') reject(new Error(message.message));
           };
-          activeWorker.onerror = () => reject(new Error('Не вдалося завантажити WebAssembly decoder. Перевір наявність wasm/blackbox-decoder.js і .wasm.'));
+          activeWorker.onerror = event => reject(new Error(event.message || 'Не вдалося завантажити декодер. Онови сторінку та повтори спробу.'));
           activeWorker.postMessage({ file });
         });
         if (!Array.isArray(data.sessions)) {
@@ -84,7 +84,19 @@ async function analyze(files) {
           throw new Error(`Decoder завершив файл без списку сесій (отримані поля: ${fields}). Онови сторінку та спробуй ще раз.`);
         }
         if (Array.isArray(data.failures)) failures.push(...data.failures.map(message => `${file.name}: ${message}`));
-        analyzed.push(...data.sessions.map(session => ({ ...session, sourceName: file.name })));
+        for (const session of data.sessions) {
+          // An older cached decoder returns bin edges and no resonance tracks.
+          for (const trace of session.traces) {
+            for (const plot of [trace.noiseGyro, trace.noiseDebug, trace.noiseD]) {
+              if (plot && !plot.frequencies && plot.frequencyEdges) {
+                const edges = plot.frequencyEdges;
+                plot.step = edges[1] - edges[0];
+                plot.frequencies = Float64Array.from({ length: plot.rows }, (_, i) => (edges[i] + edges[i + 1]) / 2);
+              }
+            }
+          }
+          analyzed.push({ ...session, sourceName: file.name });
+        }
       } catch (error) {
         failures.push(`${file.name}: ${error.message}`);
         if (error.message.includes('WebAssembly decoder')) warning.classList.remove('hidden');
@@ -155,8 +167,8 @@ function drawChart(canvas, series, opts = {}) {
   }
 }
 function renderCharts() {
-  renderInsights();
   if (currentView === 'noise-view') renderNoise(); else renderResponse();
+  renderInsights();
 }
 
 function median(values) {
@@ -220,6 +232,10 @@ function renderInsights() {
   responseItems.push(insightItem('hint', 'Як застосовувати підказки', 'Змінюй один параметр за раз і порівнюй новий лог із цим. Step response не оцінює I-term або feedforward окремо.'));
   responseBox.innerHTML = responseItems.join('');
 
+  if (!trace.noiseGyro.analysis || !trace.noiseD.analysis) {
+    noiseBox.textContent = 'Аналіз резонансів недоступний. Онови сторінку й відкрий лог повторно.';
+    return;
+  }
   const noiseItems = [];
   const { bands, peaks } = trace.noiseGyro.analysis;
   const fixed = peaks.filter(p => p.kind === 'fixed');
@@ -249,11 +265,12 @@ function renderInsights() {
 const peakColors = ['#ffda70', '#ff9bd5', '#8ceaff', '#ffffff', '#ff9a77'];
 
 function renderPeaks(canvas, plot) {
-  const { bands, peaks } = plot.analysis;
   const labels = { fixed: 'Стабільна', moving: 'Змінна', uncertain: 'Невизначена' };
   const list = canvas.parentElement.querySelector('.peak-list');
+  if (!list) return;
   list.replaceChildren();
-  if (!plot.histSum) return;
+  if (!plot.histSum || !plot.analysis) return;
+  const { bands, peaks } = plot.analysis;
   if (!peaks.length) list.textContent = bands < 3 ? 'Замало діапазонів газу' : 'Повторюваних піків не знайдено';
   peaks.forEach((peak, i) => {
     const item = document.createElement('div');
@@ -284,6 +301,7 @@ function renderResponse() {
 
 function palette(value) {
   const stops = [[39, 52, 119], [34, 144, 140], [82, 197, 105], [253, 231, 37]];
+  if (!Number.isFinite(value)) return [0, 0, 0];
   const t = Math.max(0, Math.min(0.999999, value)) * (stops.length - 1);
   const a = Math.floor(t), f = t - a;
   return stops[a].map((channel, i) => Math.round(channel + (stops[a + 1][i] - channel) * f));
@@ -357,7 +375,7 @@ function drawNoiseHeatmap(canvas, plot, bounds, empty, peakMarkers = []) {
       const column = Math.max(0, Math.min(plot.columns - 1, Math.floor(throttle / 100 * plot.columns)));
       for (let px = Math.floor(m.l * dpr); px < Math.ceil((m.l + pw) * dpr); px++) {
         const frequency = frequencyMin + ((px / dpr - m.l) / pw) * (frequencyMax - frequencyMin);
-        const row = Math.max(0, Math.min(plot.rows - 1, Math.round(frequency / plot.step)));
+        const row = Math.max(0, Math.min(plot.rows - 1, Math.round((frequency - frequencyMin) / plot.step)));
         const value = plot.smooth[row * plot.columns + column];
         const intensity = (Math.log(Math.max(1e-9, value + 1)) - Math.log(Math.max(1e-9, bounds[0]))) / (Math.log(Math.max(1e-9, bounds[1])) - Math.log(Math.max(1e-9, bounds[0])) || 1);
         const color = palette(Math.max(0, Math.min(1, intensity))), at = (py * W + px) * 4;
@@ -404,7 +422,7 @@ function drawNoiseHeatmap(canvas, plot, bounds, empty, peakMarkers = []) {
     const frequencyMin = plot.frequencies[0], frequencyMax = Math.min(1000, plot.frequencies.at(-1));
     const frequency = frequencyMin + (x - m.l) / pw * (frequencyMax - frequencyMin);
     const throttle = 100 - (y - m.t) / ph * 100;
-    const row = Math.max(0, Math.min(plot.rows - 1, Math.round(frequency / plot.step)));
+    const row = Math.max(0, Math.min(plot.rows - 1, Math.round((frequency - frequencyMin) / plot.step)));
     const column = Math.max(0, Math.min(plot.columns - 1, Math.floor(throttle / 100 * plot.columns)));
     const value = plot.smooth[row * plot.columns + column];
     const target = canvas.getContext('2d'); target.setTransform(1, 0, 0, 1, 0, 0); target.drawImage(base, 0, 0); target.scale(dpr, dpr);
@@ -483,12 +501,12 @@ function renderNoise() {
   ];
   for (const [id, plot, bounds, empty] of configs) {
     const canvas = document.getElementById(id);
-    renderPeaks(canvas, plot);
-    drawNoiseHeatmap(canvas, plot, bounds, empty, plot.analysis.peaks);
+    drawNoiseHeatmap(canvas, plot, bounds, empty, plot.analysis?.peaks);
   }
   drawChart(document.querySelector('#noise-throttle-chart'), [{ points: tr.samples.map(point => [point[0], point[3]]), color: '#e9bc71', fillTo: 0, fillColor: '#e9bc7133' }], { yDomain: [0, 100], hlines: [tr.tpaPercent], formatX: value => `${value.toFixed(0)}s`, formatY: value => `${Math.round(value)}` });
   drawFilterChart(document.querySelector('#filter-chart'), tr, noiseBounds[3]);
   drawThrottleHistogram(document.querySelector('#throttle-hist-chart'), tr);
+  for (const [id, plot] of configs) renderPeaks(document.getElementById(id), plot);
 }
 
 function drawFilterChart(canvas, trace, bounds) {
